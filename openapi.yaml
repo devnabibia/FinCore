@@ -180,6 +180,36 @@ paths:
       responses:
         '200': { description: Settlement report }
         '404': { description: Report not found }
+  /webhooks:
+    get:
+      summary: List registered webhook destinations without exposing signing secrets
+      responses:
+        '200': { description: Webhook destinations }
+    post:
+      summary: Register an HTTPS webhook destination and generate a signing secret
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [url]
+              properties:
+                url: { type: string, format: uri }
+      responses:
+        '201': { description: Registered destination; secret is returned once }
+        '422': { description: Unsafe or invalid webhook destination }
+  /webhooks/{id}/deliver:
+    post:
+      summary: Deliver pending webhook events and retry failed deliveries
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: Delivery attempt summary }
+        '404': { description: Webhook not found }
   /accounts/{id}/anomalies:
     get:
       summary: Detect unusual account transaction amounts using median absolute deviation
