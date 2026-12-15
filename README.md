@@ -29,6 +29,8 @@ All money-moving requests require `Idempotency-Key`. Send `Authorization: Bearer
 |---|---|---|
 | GET, POST | `/accounts` | List or create accounts |
 | GET | `/accounts/{id}` | Account and balance |
+| GET | `/accounts/{id}/transactions` | Paginated account statement, newest first |
+| GET | `/transactions` | Paginated transaction history with account/type filters |
 | GET | `/accounts/{id}/anomalies` | MAD-based transaction outlier screening |
 | POST | `/deposit` | Credit a wallet |
 | POST | `/withdraw` | Debit a wallet |
