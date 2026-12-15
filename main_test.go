@@ -1,11 +1,13 @@
 package main
 
 import (
+ "database/sql"
  "net/http/httptest"
  "os"
  "path/filepath"
  "strings"
  "testing"
+ "time"
 )
 
 func TestJournalRecoveryAndBalances(t *testing.T) {
@@ -75,4 +77,23 @@ func TestTransactionHistoryAndAccountStatement(t *testing.T) {
  if rr.Code!=200||!strings.Contains(rr.Body.String(),"\"account_id\":\"wallet_a\"")||!strings.Contains(rr.Body.String(),"\"count\":2"){t.Fatalf("unexpected account statement: %d %s",rr.Code,rr.Body.String())}
  req=httptest.NewRequest("GET","/transactions?limit=999",nil);rr=httptest.NewRecorder();h.ServeHTTP(rr,req)
  if rr.Code!=400{t.Fatalf("invalid page limit status=%d",rr.Code)}
+}
+
+func TestPostgresEventStoreRecoveryAndSingleWriter(t *testing.T) {
+ dsn:=os.Getenv("FINCORE_TEST_DATABASE_URL")
+ if dsn==""{t.Skip("FINCORE_TEST_DATABASE_URL is not configured")}
+ db,err:=sql.Open("pgx",dsn);if err!=nil{t.Fatal(err)}
+ if _,err=db.Exec("DROP TABLE IF EXISTS fincore_events");err!=nil{db.Close();t.Fatal(err)}
+ db.Close()
+ st,err:=openPostgresStore(dsn);if err!=nil{t.Fatal(err)}
+ a:=Account{ID:"pg_wallet",Name:"Postgres wallet",Currency:"KES",Kind:"liability",NormalSide:"credit",CreatedAt:time.Now().UTC()}
+ if err=st.append(Event{Kind:"account",Account:&a});err!=nil{st.close();t.Fatal(err)}
+ tx,err:=st.post("pg-deposit-1","deposit","integration","KES",500,[]Entry{{AccountID:"system:cash:KES",Currency:"KES",Debit:500},{AccountID:a.ID,Currency:"KES",Credit:500}})
+ if err!=nil{st.close();t.Fatal(err)}
+ if got:=st.balance(a.ID);got!=500{st.close();t.Fatalf("balance=%d want 500",got)}
+ if _,err=openPostgresStore(dsn);err==nil{st.close();t.Fatal("expected second writer to be rejected")}
+ if err=st.close();err!=nil{t.Fatal(err)}
+ recovered,err:=openPostgresStore(dsn);if err!=nil{t.Fatal(err)};defer recovered.close()
+ if got:=recovered.balance(a.ID);got!=500{t.Fatalf("recovered balance=%d want 500",got)}
+ if got:=recovered.idempotency["pg-deposit-1"].ID;got!=tx.ID{t.Fatalf("recovered idempotency transaction=%s want %s",got,tx.ID)}
 }
