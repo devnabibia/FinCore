@@ -86,7 +86,7 @@ func TestSettlementReportIsPersistedAndMatched(t *testing.T) {
 func TestWebhookOutboxDeduplicatesAndRejectsUnsafeURLs(t *testing.T) {
 	s,closeFn:=controlTestServer(t,true); defer closeFn()
 	if err:=s.appendControl(ControlRecord{Type:"webhook_registration",ID:"hook_test",Payload:json.RawMessage(`{"url":"https://example.com","secret_encrypted":"ciphertext"}`)}); err!=nil { t.Fatal(err) }
-	tx:=Transaction{ID:"txn_hook_test"},Type:"transfer",Currency:"KES",Amount:200,CreatedAt:time.Now().UTC()}
+	tx:=Transaction{ID:"txn_hook_test",Type:"transfer",Currency:"KES",Amount:200,CreatedAt:time.Now().UTC()}
 	s.persistWebhookEvent(tx)
 	s.persistWebhookEvent(tx)
 	s.store.mu.RLock()
