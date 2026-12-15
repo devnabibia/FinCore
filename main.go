@@ -2,8 +2,6 @@ package main
 
 import (
 	"bufio"
-	"crypto/subtle"
-	"encoding/csv"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,7 +11,6 @@ import (
 	"net/http"
 	"os"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -59,6 +56,9 @@ type Event struct {
 	Tx *Transaction `json:"transaction,omitempty"`
 	Loan *Loan `json:"loan,omitempty"`
 	IdempotencyKey string `json:"idempotency_key,omitempty"`
+	FXBase string `json:"fx_base,omitempty"`
+	FXQuote string `json:"fx_quote,omitempty"`
+	FXRate int64 `json:"fx_rate,omitempty"`
 }
 type Store struct {
 	mu sync.RWMutex
@@ -79,7 +79,7 @@ func openStore(path string) (*Store,error) {
 	if err=sc.Err();err!=nil{f.Close();return nil,err}
 	_,err=f.Seek(0,io.SeekEnd);return s,err
 }
-func(s *Store) apply(e Event){switch e.Kind{case "account":if e.Account!=nil{s.accounts[e.Account.ID]=*e.Account};case "transaction":if e.Tx!=nil{s.transactions=append(s.transactions,*e.Tx);if e.IdempotencyKey!=""{s.idempotency[e.IdempotencyKey]=*e.Tx}};case "loan":if e.Loan!=nil{s.loans[e.Loan.ID]=*e.Loan}}}
+func(s *Store) apply(e Event){switch e.Kind{case "account":if e.Account!=nil{s.accounts[e.Account.ID]=*e.Account};case "transaction":if e.Tx!=nil{s.transactions=append(s.transactions,*e.Tx);if e.IdempotencyKey!=""{s.idempotency[e.IdempotencyKey]=*e.Tx}};case "loan":if e.Loan!=nil{s.loans[e.Loan.ID]=*e.Loan};case "fx":if e.FXBase!=""&&e.FXQuote!=""{s.fx[e.FXBase+":"+e.FXQuote]=e.FXRate}}}
 func(s *Store) append(e Event)error{b,err:=json.Marshal(e);if err!=nil{return err};if _,err=s.file.Write(append(b,'
 '));err!=nil{return err};if err=s.file.Sync();err!=nil{return err};s.apply(e);return nil}
 func id(prefix string)string{return fmt.Sprintf("%s_%d",prefix,time.Now().UnixNano())}
@@ -116,7 +116,7 @@ func(s *Server) accounts(w http.ResponseWriter,r *http.Request){switch r.Method{
 	var in struct{Name string `json:"name"`;Currency string `json:"currency"`;Kind string `json:"kind"`};if err:=decode(r,&in);err!=nil{fail(w,400,"invalid JSON: "+err.Error());return};in.Name=strings.TrimSpace(in.Name);in.Currency=strings.ToUpper(in.Currency);if in.Name==""||!validCurrency(in.Currency){fail(w,400,"name and a valid three-letter currency are required");return};if in.Kind==""{in.Kind="liability"};if in.Kind!="asset"&&in.Kind!="liability"&&in.Kind!="revenue"&&in.Kind!="expense"&&in.Kind!="equity"{fail(w,400,"unsupported account kind");return};side:="debit";if in.Kind=="liability"||in.Kind=="equity"||in.Kind=="revenue"{side="credit"};a:=Account{ID:id("acct"),Name:in.Name,Currency:in.Currency,Kind:in.Kind,NormalSide:side,CreatedAt:time.Now().UTC()};s.store.mu.Lock();defer s.store.mu.Unlock();if err:=s.store.append(Event{Kind:"account",Account:&a});err!=nil{fail(w,500,"could not persist account");return};jsonOut(w,201,a)
 	case "GET":s.store.mu.RLock();defer s.store.mu.RUnlock();out:=make([]map[string]any,0,len(s.store.accounts));for _,a:=range s.store.accounts{out=append(out,map[string]any{"account":a,"balance_minor":s.store.balance(a.ID)})};sort.Slice(out,func(i,j int)bool{return out[i]["account"].(Account).CreatedAt.Before(out[j]["account"].(Account).CreatedAt)});jsonOut(w,200,map[string]any{"accounts":out})
 	default:fail(w,405,"method not allowed")}}
-func(s *Server) account(w http.ResponseWriter,r *http.Request){if r.Method!="GET"{fail(w,405,"method not allowed");return};id:=strings.TrimPrefix(r.URL.Path,"/accounts/");if id==""||strings.Contains(id,"/"){fail(w,404,"account not found");return};s.store.mu.RLock();defer s.store.mu.RUnlock();a,ok:=s.store.accounts[id];if !ok{fail(w,404,"account not found");return};jsonOut(w,200,map[string]any{"account":a,"balance_minor":s.store.balance(id)})}
+func(s *Server) account(w http.ResponseWriter,r *http.Request){if r.Method!="GET"{fail(w,405,"method not allowed");return};id:=strings.TrimPrefix(r.URL.Path,"/accounts/");if strings.HasSuffix(id,"/anomalies"){s.anomalies(w,r,strings.TrimSuffix(id,"/anomalies"));return};if id==""||strings.Contains(id,"/"){fail(w,404,"account not found");return};s.store.mu.RLock();defer s.store.mu.RUnlock();a,ok:=s.store.accounts[id];if !ok{fail(w,404,"account not found");return};jsonOut(w,200,map[string]any{"account":a,"balance_minor":s.store.balance(id)})}
 func(s *Server) getAccount(id string,currency string)(Account,error){a,ok:=s.store.accounts[id];if !ok{return Account{},errors.New("account not found")};if a.Currency!=currency{return Account{},errors.New("account currency mismatch")};return a,nil}
 func(s *Server) deposit(w http.ResponseWriter,r *http.Request){var in struct{AccountID string `json:"account_id"`;Amount int64 `json:"amount_minor"`;Description string `json:"description"`};if r.Method!="POST"{fail(w,405,"method not allowed");return};if e:=decode(r,&in);e!=nil{fail(w,400,"invalid JSON");return};s.store.mu.Lock();defer s.store.mu.Unlock();a,e:=s.getAccount(in.AccountID,"");if e!=nil{if x,ok:=s.store.accounts[in.AccountID];ok{a=x}else{fail(w,404,e.Error());return}};if in.Amount<=0{fail(w,400,"amount_minor must be positive");return};cash:="system:cash:"+a.Currency;entries:=[]Entry{{AccountID:cash,Currency:a.Currency,Debit:in.Amount},{AccountID:a.ID,Currency:a.Currency,Credit:in.Amount}};t,e:=s.store.post(r.Header.Get("Idempotency-Key"),"deposit",in.Description,a.Currency,in.Amount,entries);if e!=nil{fail(w,400,e.Error());return};jsonOut(w,201,t)}
 func(s *Server) withdraw(w http.ResponseWriter,r *http.Request){var in struct{AccountID string `json:"account_id"`;Amount int64 `json:"amount_minor"`;Description string `json:"description"`};if r.Method!="POST"{fail(w,405,"method not allowed");return};if e:=decode(r,&in);e!=nil{fail(w,400,"invalid JSON");return};s.store.mu.Lock();defer s.store.mu.Unlock();a,ok:=s.store.accounts[in.AccountID];if !ok{fail(w,404,"account not found");return};if a.Kind!="liability"||s.store.balance(a.ID)<in.Amount{fail(w,422,"insufficient balance or account is not a wallet liability");return};cash:="system:cash:"+a.Currency;t,e:=s.store.post(r.Header.Get("Idempotency-Key"),"withdrawal",in.Description,a.Currency,in.Amount,[]Entry{{AccountID:a.ID,Currency:a.Currency,Debit:in.Amount},{AccountID:cash,Currency:a.Currency,Credit:in.Amount}});if e!=nil{fail(w,400,e.Error());return};jsonOut(w,201,t)}
@@ -127,6 +127,16 @@ func(s *Server) loanSchedule(w http.ResponseWriter,r *http.Request){var in struc
 func(s *Server) loanDisburse(w http.ResponseWriter,r *http.Request){var in struct{AccountID string `json:"account_id"`;Principal int64 `json:"principal_minor"`;AnnualRateBPS int64 `json:"annual_rate_bps"`;Months int `json:"months"`};if r.Method!="POST"{fail(w,405,"method not allowed");return};if e:=decode(r,&in);e!=nil{fail(w,400,"invalid JSON");return};s.store.mu.Lock();defer s.store.mu.Unlock();a,ok:=s.store.accounts[in.AccountID];if !ok{fail(w,404,"account not found");return};if a.Kind!="liability"||in.Principal<=0||in.Months<1||in.Months>600||in.AnnualRateBPS<0{fail(w,422,"invalid loan details or destination wallet");return};l:=Loan{ID:id("loan"),AccountID:a.ID,Principal:in.Principal,AnnualRateBPS:in.AnnualRateBPS,Months:in.Months,Outstanding:in.Principal,Status:"active",CreatedAt:time.Now().UTC()};key:=r.Header.Get("Idempotency-Key");if key==""{fail(w,400,"Idempotency-Key header is required");return};t:=Transaction{ID:id("txn"),Type:"loan_disbursement",Reference:l.ID,Description:"Loan disbursement",Currency:a.Currency,Amount:in.Principal,Entries:[]Entry{{AccountID:"system:loans:"+a.Currency,Currency:a.Currency,Debit:in.Principal},{AccountID:a.ID,Currency:a.Currency,Credit:in.Principal}},CreatedAt:time.Now().UTC()};if _,ok:=s.store.idempotency[key];ok{jsonOut(w,200,s.store.idempotency[key]);return};if e:=s.store.append(Event{Kind:"transaction",Tx:&t,IdempotencyKey:key});e!=nil{fail(w,500,"could not persist loan disbursement");return};if e:=s.store.append(Event{Kind:"loan",Loan:&l});e!=nil{fail(w,500,"loan transaction persisted but loan record failed; reconcile before retry");return};jsonOut(w,201,l)}
 func(s *Server) loanRepay(w http.ResponseWriter,r *http.Request){var in struct{LoanID string `json:"loan_id"`;Amount int64 `json:"amount_minor"`};if r.Method!="POST"{fail(w,405,"method not allowed");return};if e:=decode(r,&in);e!=nil{fail(w,400,"invalid JSON");return};s.store.mu.Lock();defer s.store.mu.Unlock();l,ok:=s.store.loans[in.LoanID];if !ok{fail(w,404,"loan not found");return};if in.Amount<=0||in.Amount>l.Outstanding{fail(w,422,"repayment must be positive and not exceed outstanding principal");return};a:=s.store.accounts[l.AccountID];key:=r.Header.Get("Idempotency-Key");if key==""{fail(w,400,"Idempotency-Key header is required");return};t:=Transaction{ID:id("txn"),Type:"loan_repayment",Reference:l.ID,Description:"Loan repayment",Currency:a.Currency,Amount:in.Amount,Entries:[]Entry{{AccountID:l.AccountID,Currency:a.Currency,Debit:in.Amount},{AccountID:"system:loans:"+a.Currency,Currency:a.Currency,Credit:in.Amount}},CreatedAt:time.Now().UTC()};if old,ok:=s.store.idempotency[key];ok{jsonOut(w,200,old);return};if e:=s.store.append(Event{Kind:"transaction",Tx:&t,IdempotencyKey:key});e!=nil{fail(w,500,"could not persist repayment");return};l.Outstanding-=in.Amount;if l.Outstanding==0{l.Status="repaid"};if e:=s.store.append(Event{Kind:"loan",Loan:&l});e!=nil{fail(w,500,"repayment persisted but loan state update failed");return};jsonOut(w,201,map[string]any{"loan":l,"transaction":t})}
 func(s *Server) recon(w http.ResponseWriter,r *http.Request){if r.Method!="POST"{fail(w,405,"method not allowed");return};var in struct{Transactions []struct{Reference string `json:"reference"`;Amount int64 `json:"amount_minor"`;Currency string `json:"currency"`} `json:"transactions"`};if e:=decode(r,&in);e!=nil{fail(w,400,"invalid JSON");return};s.store.mu.RLock();defer s.store.mu.RUnlock();matched:=[]string{};unmatched:=[]any{};seen:=map[string]bool{};for _,x:=range in.Transactions{found:=false;for _,t:=range s.store.transactions{if t.Reference==x.Reference&&t.Amount==x.Amount&&t.Currency==x.Currency{found=true;matched=append(matched,x.Reference);break}};if !found||seen[x.Reference]{unmatched=append(unmatched,x)};seen[x.Reference]=true};jsonOut(w,200,map[string]any{"matched":matched,"unmatched":unmatched,"statement_count":len(in.Transactions)})}
+func(s *Server) anomalies(w http.ResponseWriter,r *http.Request,accountID string){
+ if accountID==""{fail(w,404,"account not found");return}
+ threshold:=2.5;if raw:=r.URL.Query().Get("threshold");raw!=""{v,e:=strconv.ParseFloat(raw,64);if e!=nil||v<0{fail(w,400,"threshold must be a non-negative number");return};threshold=v}
+ s.store.mu.RLock();defer s.store.mu.RUnlock();if _,ok:=s.store.accounts[accountID];!ok{fail(w,404,"account not found");return}
+ amounts:=[]float64{};txs:=[]Transaction{};for _,t:=range s.store.transactions{for _,e:=range t.Entries{if e.AccountID==accountID{amounts=append(amounts,float64(t.Amount));txs=append(txs,t);break}}}
+ if len(amounts)<3{jsonOut(w,200,map[string]any{"account_id":accountID,"sample_size":len(amounts),"anomalies":[]any{}});return}
+ sorted:=append([]float64(nil),amounts...);sort.Float64s(sorted);median:=median(sorted);dev:=make([]float64,len(amounts));for i,v:=range amounts{dev[i]=math.Abs(v-median)};sort.Float64s(dev);mad:=median(dev);out:=[]Transaction{};for i,v:=range amounts{score:=0.0;if mad==0{if v!=median{score=math.Inf(1)}}else{score=0.6745*math.Abs(v-median)/mad};if score>=threshold{out=append(out,txs[i])}}
+ jsonOut(w,200,map[string]any{"account_id":accountID,"sample_size":len(amounts),"median_minor":median,"mad_minor":mad,"threshold":threshold,"anomalies":out})
+}
+func median(sorted []float64)float64{n:=len(sorted);if n==0{return 0};if n%2==1{return sorted[n/2]};return (sorted[n/2-1]+sorted[n/2])/2}
 func(s *Server) trial(w http.ResponseWriter,r *http.Request){if r.Method!="GET"{fail(w,405,"method not allowed");return};s.store.mu.RLock();defer s.store.mu.RUnlock();rows:=[]map[string]any{};totD,totC:=map[string]int64{},map[string]int64{};for _,t:=range s.store.transactions{for _,e:=range t.Entries{totD[e.Currency]+=e.Debit;totC[e.Currency]+=e.Credit}};for c,d:=range totD{rows=append(rows,map[string]any{"currency":c,"debits_minor":d,"credits_minor":totC[c],"balanced":d==totC[c]})};jsonOut(w,200,map[string]any{"currencies":rows})}
 func(s *Server) stats(w http.ResponseWriter,r *http.Request){if r.Method!="GET"{fail(w,405,"method not allowed");return};s.store.mu.RLock();defer s.store.mu.RUnlock();jsonOut(w,200,map[string]any{"accounts":len(s.store.accounts),"transactions":len(s.store.transactions),"loans":len(s.store.loans),"uptime_seconds":int64(time.Since(s.store.started).Seconds()),"journal":"append-only JSONL","persistence":"fsync per committed event"})}
 func(s *Server) snapshot(w http.ResponseWriter,r *http.Request){if r.Method!="POST"{fail(w,405,"method not allowed");return};jsonOut(w,200,map[string]any{"status":"not_required","message":"The append-only journal is the source of truth; snapshots are intentionally disabled in this build."})}
@@ -140,6 +150,3 @@ func main(){
 	log.Fatal(srv.ListenAndServe())
 }
 func env(k,d string)string{if v:=os.Getenv(k);v!=""{return v};return d}
-var _ = csv.NewReader
-var _ = strconv.IntSize
-var _ = subtle.ConstantTimeCompare
