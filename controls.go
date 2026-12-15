@@ -205,7 +205,25 @@ func (s *Server) reverse(w http.ResponseWriter,r *http.Request) {
 		if s.store.balance(a.ID)+change<0 { fail(w,422,"reversal would create a negative customer balance"); return }
 	}
 	tx:=Transaction{ID:id("txn"),Type:"reversal",Reference:original.ID,Description:"Reversal of "+original.ID,Currency:original.Currency,Amount:original.Amount,Entries:inverse,CreatedAt:time.Now().UTC()}
-	if err:=s.store.append(Event{Kind:"transaction",Tx:&tx,IdempotencyKey:key}); err!=nil { fail(w,500,"could not persist reversal"); return }
+	eventKind:="transaction"
+	var updatedLoan *Loan
+	if original.Type=="loan_disbursement" || original.Type=="loan_repayment" {
+		loan,ok:=s.store.loans[original.Reference]
+		if !ok { fail(w,409,"linked loan record is missing; reversal refused"); return }
+		if original.Type=="loan_disbursement" {
+			if loan.Status!="active" || loan.Outstanding!=loan.Principal { fail(w,409,"loan disbursement cannot be reversed after repayments or status changes"); return }
+			loan.Status="cancelled"
+			loan.Outstanding=0
+			eventKind="loan_disbursement_reversal"
+		} else {
+			if original.Amount>loan.Principal-loan.Outstanding { fail(w,409,"loan repayment reversal would exceed original principal"); return }
+			loan.Outstanding+=original.Amount
+			loan.Status="active"
+			eventKind="loan_repayment_reversal"
+		}
+		updatedLoan=&loan
+	}
+	if err:=s.store.append(Event{Kind:eventKind,Tx:&tx,Loan:updatedLoan,IdempotencyKey:key}); err!=nil { fail(w,500,"could not persist reversal"); return }
 	jsonOut(w,201,tx)
 }
 
