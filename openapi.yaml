@@ -140,6 +140,46 @@ paths:
         '200': { description: Operation approved and executed }
         '403': { description: Maker and checker must be different API keys }
         '409': { description: Approval already decided }
+  /settlements:
+    get:
+      summary: List persisted settlement reports
+      responses:
+        '200': { description: Settlement report history }
+    post:
+      summary: Match an external statement against posted ledger transactions
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [lines]
+              properties:
+                lines:
+                  type: array
+                  minItems: 1
+                  maxItems: 10000
+                  items:
+                    type: object
+                    required: [reference, amount_minor, currency]
+                    properties:
+                      reference: { type: string }
+                      amount_minor: { type: integer, format: int64, minimum: 1 }
+                      currency: { type: string, minLength: 3, maxLength: 3 }
+      responses:
+        '201': { description: Persisted settlement report }
+        '400': { description: Invalid statement lines }
+  /settlements/{id}:
+    get:
+      summary: Read a persisted settlement report
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: Settlement report }
+        '404': { description: Report not found }
   /accounts/{id}/anomalies:
     get:
       summary: Detect unusual account transaction amounts using median absolute deviation
