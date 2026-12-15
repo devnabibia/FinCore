@@ -8,7 +8,7 @@
 - Append-only JSON Lines journal with `fsync` before acknowledging writes
 - Integer minor-unit amounts (never floating-point money)
 - Double-entry postings, currency isolation and idempotency keys
-- Docker and Render Blueprint included
+- Docker and Render Blueprint included (the Render blueprint uses a paid persistent-disk service)
 
 ## Run locally
 
@@ -20,6 +20,8 @@ FINCORE_API_KEYS="replace-with-a-long-secret-key" FINCORE_ADDR=0.0.0.0:8080 FINC
 Keys must be at least 16 characters. Add `:ro` to a key to make it read-only. The service refuses to start without keys unless `FINCORE_INSECURE=1` is explicitly set for local development. `/health` is public. Persist the journal directory; losing it loses the ledger.
 
 ## API
+
+The machine-readable contract is in [`openapi.yaml`](./openapi.yaml).
 
 All money-moving requests require `Idempotency-Key`. Send `Authorization: Bearer <key>` except for `/health`.
 
@@ -59,7 +61,9 @@ Use the returned account `id` in deposit, withdrawal and transfer requests. Crea
 
 ## Durability and limitations
 
-Each journal event is appended and synced before the in-memory state is advanced. Startup replays the journal. Keep the journal on persistent storage (Render disk or a durable volume). This first Go release is a single-process ledger: run one instance against one journal. It does not yet provide multi-node consensus, regulated bank connectivity, card processing, M-Pesa integration, customer identity/KYC, or production compliance certification. Do not use it to hold customer funds until independent security, accounting, disaster-recovery and regulatory reviews are complete.
+Each journal event is appended and synced before the in-memory state is advanced. Startup replays the journal. Keep the journal on persistent storage (Render disk or a durable volume). This first Go release is a single-process ledger: run one instance against one journal. The Render blueprint uses a paid Starter instance because persistent disks are required; do not deploy this journal-backed ledger on an ephemeral free instance. It does not yet provide multi-node consensus, regulated bank connectivity, card processing, M-Pesa integration, customer identity/KYC, or production compliance certification. Do not use it to hold customer funds until independent security, accounting, disaster-recovery and regulatory reviews are complete.
+
+The original Rust prototype is retained in `src/` and the Cargo files for reference; the active service and CI build are the Go module at the repository root.
 
 ## License
 
