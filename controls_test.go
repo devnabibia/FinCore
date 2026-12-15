@@ -75,3 +75,18 @@ func TestSettlementReportIsPersistedAndMatched(t *testing.T) {
 	rr:=httptest.NewRecorder(); s.settlements(rr,req)
 	if rr.Code!=201 || !strings.Contains(rr.Body.String(),"\"matched_count\":1") || !strings.Contains(rr.Body.String(),"\"unmatched_count\":1") { t.Fatalf("unexpected settlement response: %d %s",rr.Code,rr.Body.String()) }
 }
+
+func TestWebhookOutboxDeduplicatesAndRejectsUnsafeURLs(t *testing.T) {
+	s,closeFn:=controlTestServer(t,true); defer closeFn()
+	tx:=Transaction{ID:"txn_hook_test",Type:"transfer",Currency:"KES",Amount:200,CreatedAt:time.Now().UTC()}
+	s.persistWebhookEvent(tx)
+	s.persistWebhookEvent(tx)
+	s.store.mu.RLock()
+	records:=s.controlRecordsLocked()
+	s.store.mu.RUnlock()
+	count:=0
+	for _,rec:=range records { if rec.Type=="webhook_event" && rec.ID=="event_"+tx.ID { count++ } }
+	if count!=1 { t.Fatalf("outbox event count=%d want 1",count) }
+	if _,err:=validateWebhookURL("http://example.com/hook"); err==nil { t.Fatal("expected non-HTTPS webhook to be rejected") }
+	if _,err:=validateWebhookURL("https://127.0.0.1/hook"); err==nil { t.Fatal("expected loopback webhook to be rejected") }
+}
