@@ -113,6 +113,9 @@ func openPostgresStore(dsn string)(*Store,error){
  ctx,cancel:=context.WithTimeout(context.Background(),15*time.Second);defer cancel()
  if err=db.PingContext(ctx);err!=nil{db.Close();return nil,fmt.Errorf("postgres connection: %w",err)}
  if _,err=db.ExecContext(ctx,`CREATE TABLE IF NOT EXISTS fincore_events (sequence BIGSERIAL PRIMARY KEY, payload JSONB NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`);err!=nil{db.Close();return nil,fmt.Errorf("postgres schema: %w",err)}
+ if _,err=db.ExecContext(ctx,`ALTER TABLE fincore_events ENABLE ROW LEVEL SECURITY`);err!=nil{db.Close();return nil,fmt.Errorf("postgres RLS: %w",err)}
+ if _,err=db.ExecContext(ctx,`REVOKE ALL ON TABLE fincore_events FROM PUBLIC`);err!=nil{db.Close();return nil,fmt.Errorf("postgres table grants: %w",err)}
+ if _,err=db.ExecContext(ctx,`DO $ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='anon') THEN EXECUTE 'REVOKE ALL ON TABLE fincore_events FROM anon'; END IF; IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='authenticated') THEN EXECUTE 'REVOKE ALL ON TABLE fincore_events FROM authenticated'; END IF; END $`);err!=nil{db.Close();return nil,fmt.Errorf("postgres API role grants: %w",err)}
  conn,err:=db.Conn(ctx);if err!=nil{db.Close();return nil,err}
  var locked bool
  if err=conn.QueryRowContext(ctx,"SELECT pg_try_advisory_lock(714202612)").Scan(&locked);err!=nil||!locked{conn.Close();db.Close();if err!=nil{return nil,err};return nil,errors.New("another FinCore instance already holds the PostgreSQL ledger lock")}
