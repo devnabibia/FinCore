@@ -83,6 +83,42 @@ func envLimit(name string) int64 {
 	v,err:=strconv.ParseInt(raw,10,64); if err!=nil || v<0 { return 0 }; return v
 }
 
+
+func (s *Server) movementCurrency(path string, body []byte) string {
+	var input struct {
+		AccountID string `json:"account_id"`
+		From string `json:"from_account_id"`
+		LoanID string `json:"loan_id"`
+	}
+	if json.Unmarshal(body,&input)!=nil { return "" }
+	accountID:=input.AccountID
+	if path=="/transfer" || path=="/fx/convert" { accountID=input.From }
+	s.store.mu.RLock()
+	defer s.store.mu.RUnlock()
+	if path=="/loans/repay" {
+		loan,ok:=s.store.loans[input.LoanID]
+		if !ok { return "" }
+		accountID=loan.AccountID
+	}
+	account,ok:=s.store.accounts[accountID]
+	if !ok { return "" }
+	return account.Currency
+}
+
+func (s *Server) dailyVolumeUsed(currency string, maximum int64) int64 {
+	if currency=="" || maximum<=0 { return 0 }
+	s.store.mu.RLock()
+	defer s.store.mu.RUnlock()
+	start:=time.Now().UTC().Truncate(24*time.Hour)
+	var used int64
+	for _,tx:=range s.store.transactions {
+		if tx.Currency!=currency || tx.CreatedAt.Before(start) { continue }
+		if tx.Amount>maximum-used { return maximum }
+		used+=tx.Amount
+	}
+	return used
+}
+
 func (s *Server) controlMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter,r *http.Request) {
 		if r.Method=="POST" && moneyRoute(r.URL.Path) {
@@ -99,12 +135,10 @@ func (s *Server) controlMiddleware(next http.Handler) http.Handler {
 			if maxTx>0 && amount>maxTx { fail(w,http.StatusUnprocessableEntity,"transaction exceeds FINCORE_MAX_TRANSACTION_MINOR"); s.writeAudit(r,http.StatusUnprocessableEntity); return }
 			maxDay:=envLimit("FINCORE_MAX_DAILY_MINOR")
 			if maxDay>0 && amount>0 {
-				s.store.mu.RLock()
-				var used int64
-				start:=time.Now().UTC().Truncate(24*time.Hour)
-				for _,tx:=range s.store.transactions { if !tx.CreatedAt.Before(start) { if tx.Amount>maxDay-used { used=maxDay; break }; used+=tx.Amount } }
-				s.store.mu.RUnlock()
-				if used>maxDay || amount>maxDay-used { fail(w,http.StatusTooManyRequests,"daily ledger volume limit reached"); s.writeAudit(r,http.StatusTooManyRequests); return }
+				currency:=s.movementCurrency(r.URL.Path,body)
+				if currency=="" { fail(w,http.StatusUnprocessableEntity,"could not determine transaction currency for daily limit"); s.writeAudit(r,http.StatusUnprocessableEntity); return }
+				used:=s.dailyVolumeUsed(currency,maxDay)
+				if amount>maxDay-used { fail(w,http.StatusTooManyRequests,"daily ledger volume limit reached for "+currency); s.writeAudit(r,http.StatusTooManyRequests); return }
 			}
 			rec:=&statusWriter{ResponseWriter:w}
 			next.ServeHTTP(rec,r)
@@ -138,7 +172,7 @@ func (s *Server) limits(w http.ResponseWriter,r *http.Request) {
 	jsonOut(w,200,map[string]any{
 		"max_transaction_minor":envLimit("FINCORE_MAX_TRANSACTION_MINOR"),
 		"max_daily_minor":envLimit("FINCORE_MAX_DAILY_MINOR"),
-		"scope":"global ledger volume; zero means disabled",
+		"scope":"global ledger volume per currency; zero means disabled",
 	})
 }
 
@@ -238,12 +272,10 @@ func (s *Server) approvalAction(w http.ResponseWriter,r *http.Request) {
 	s.store.mu.RUnlock()
 	if maxTx:=envLimit("FINCORE_MAX_TRANSACTION_MINOR"); maxTx>0 && amount>maxTx { fail(w,422,"transaction exceeds FINCORE_MAX_TRANSACTION_MINOR"); return }
 	if maxDay:=envLimit("FINCORE_MAX_DAILY_MINOR"); maxDay>0 {
-		s.store.mu.RLock()
-		var used int64
-		start:=time.Now().UTC().Truncate(24*time.Hour)
-		for _,tx:=range s.store.transactions { if !tx.CreatedAt.Before(start) { if tx.Amount>maxDay-used { used=maxDay; break }; used+=tx.Amount } }
-		s.store.mu.RUnlock()
-		if used>maxDay || amount>maxDay-used { fail(w,429,"daily ledger volume limit reached"); return }
+		currency:=s.movementCurrency("/"+request.Operation,request.Payload)
+		if currency=="" { fail(w,422,"could not determine transaction currency for daily limit"); return }
+		used:=s.dailyVolumeUsed(currency,maxDay)
+		if amount>maxDay-used { fail(w,429,"daily ledger volume limit reached for "+currency); return }
 	}
 	target:="/"+request.Operation
 	req:=httptest.NewRequest("POST",target,bytes.NewReader(request.Payload))
