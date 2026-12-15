@@ -377,6 +377,13 @@ func (s *Server) queueWebhookEvent(response []byte) {
 	if json.Unmarshal(response,&tx)==nil && tx.ID!="" {
 		s.persistWebhookEvent(tx); return
 	}
+	var loan Loan
+	if json.Unmarshal(response,&loan)==nil && loan.ID!="" {
+		s.store.mu.RLock()
+		for _,posted:=range s.store.transactions { if posted.Type=="loan_disbursement" && posted.Reference==loan.ID { tx=posted; break } }
+		s.store.mu.RUnlock()
+		if tx.ID!="" { s.persistWebhookEvent(tx); return }
+	}
 	var wrapped map[string]json.RawMessage
 	if json.Unmarshal(response,&wrapped)!=nil { return }
 	for _,key:=range []string{"transaction","result"} {
