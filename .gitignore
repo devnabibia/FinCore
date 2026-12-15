@@ -1,0 +1,5 @@
+fincore
+fincore.journal*
+*.test
+coverage.out
+.env
