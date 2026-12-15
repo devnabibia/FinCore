@@ -66,7 +66,7 @@ The machine-readable API contract is in [openapi.yaml](./openapi.yaml).
 | POST | `/loans/schedule` | Calculate an amortization schedule |
 | POST | `/loans/disburse` | Disburse a loan to a wallet |
 | POST | `/loans/repay` | Repay outstanding principal |
-| POST | `/recon` | Match statement lines to ledger transactions |\n| POST | `/transactions/{id}/reverse` | Create an immutable compensating reversal |\n| GET | `/admin/audit` | Read recent API write audit events |\n| GET | `/admin/limits` | Read configured global transaction limits |\n| GET, POST | `/approvals` | List or submit withdrawal/transfer approvals |\n| POST | `/approvals/{id}/approve` | Approve and execute using a different API key |
+| POST | `/recon` | Match statement lines to ledger transactions |\n| POST | `/transactions/{id}/reverse` | Create an immutable compensating reversal |\n| GET | `/admin/audit` | Read recent API write audit events |\n| GET | `/admin/limits` | Read configured global transaction limits |\n| GET, POST | `/settlements` | Create or list immutable statement-matching reports |\n| GET | `/settlements/{id}` | Read a settlement report |\n| GET, POST | `/approvals` | List or submit withdrawal/transfer approvals |\n| POST | `/approvals/{id}/approve` | Approve and execute using a different API key |
 | GET | `/trial` | Verify debit/credit totals per currency |
 | GET | `/admin/stats` | Runtime and ledger counts |
 | POST | `/admin/snapshot` | Returns snapshot status (snapshots are disabled) |
@@ -80,6 +80,11 @@ The machine-readable API contract is in [openapi.yaml](./openapi.yaml).
 - **Transaction limits:** Set `FINCORE_MAX_TRANSACTION_MINOR` and `FINCORE_MAX_DAILY_MINOR` to positive integer minor-unit values. Both default to zero (disabled). The daily limit is a global ledger-volume limit, not a per-customer limit. View active settings at `GET /admin/limits`.
 
 These controls are initial platform safeguards. Configure limits before processing live value, monitor audit storage, and have financial operations reviewed before production use.
+
+- **Settlement reports:** `POST /settlements` compares statement lines (reference, amount and currency) with posted ledger transactions and stores an immutable report. Use `GET /settlements` to list reports and `GET /settlements/{id}` to inspect one.
+- **Multi-currency:** create a separate wallet account for each currency. FX rates and conversion postings are already supported; each ledger transaction remains single-currency and balanced.
+- **Fraud screening:** `GET /accounts/{id}/anomalies` uses median absolute deviation (MAD) to flag unusual amounts. Combine this with configured transaction and daily limits.
+- **Backups:** PostgreSQL is the production source of truth. Take encrypted, off-site database backups and regularly test restores. A minimal manual backup/restore runbook is in [docs/backup-and-recovery.md](./docs/backup-and-recovery.md).
 
 ## Money representation
 
