@@ -63,6 +63,9 @@ func TestTransactionLimitsAndAuditTrail(t *testing.T) {
 	req:=httptest.NewRequest("POST","/withdraw",strings.NewReader(`{"amount_minor":101}`))
 	rr:=httptest.NewRecorder(); h.ServeHTTP(rr,req)
 	if rr.Code!=422 { t.Fatalf("limit status=%d",rr.Code) }
+	req=httptest.NewRequest("POST","/loans/disburse",strings.NewReader(`{"principal_minor":101}`))
+	rr=httptest.NewRecorder(); h.ServeHTTP(rr,req)
+	if rr.Code!=422 { t.Fatalf("loan principal limit status=%d",rr.Code) }
 	s.store.mu.RLock(); records:=s.controlRecordsLocked(); s.store.mu.RUnlock()
 	found:=false; for _,rec:=range records { if rec.Type=="audit" && rec.Status=="422" { found=true } }
 	if !found { t.Fatal("limit rejection was not written to audit trail") }
