@@ -19,3 +19,5 @@ services:
         value: "0"
       - key: FINCORE_MAX_DAILY_MINOR
         value: "0"
+      - key: FINCORE_WEBHOOK_ENCRYPTION_KEY
+        sync: false
