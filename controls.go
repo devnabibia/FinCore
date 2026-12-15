@@ -92,7 +92,7 @@ func (s *Server) controlMiddleware(next http.Handler) http.Handler {
 				start:=time.Now().UTC().Truncate(24*time.Hour)
 				for _,tx:=range s.store.transactions { if !tx.CreatedAt.Before(start) { used+=tx.Amount } }
 				s.store.mu.RUnlock()
-				if used+input.Amount>maxDay { fail(w,http.StatusTooManyRequests,"daily ledger volume limit reached"); s.writeAudit(r,http.StatusTooManyRequests); return }
+				if used>maxDay || input.Amount>maxDay-used { fail(w,http.StatusTooManyRequests,"daily ledger volume limit reached"); s.writeAudit(r,http.StatusTooManyRequests); return }
 			}
 			rec:=&statusWriter{ResponseWriter:w}
 			next.ServeHTTP(rec,r)
@@ -224,7 +224,7 @@ func (s *Server) approvalAction(w http.ResponseWriter,r *http.Request) {
 		start:=time.Now().UTC().Truncate(24*time.Hour)
 		for _,tx:=range s.store.transactions { if !tx.CreatedAt.Before(start) { used+=tx.Amount } }
 		s.store.mu.RUnlock()
-		if used+amount>maxDay { fail(w,429,"daily ledger volume limit reached"); return }
+		if used>maxDay || amount>maxDay-used { fail(w,429,"daily ledger volume limit reached"); return }
 	}
 	target:="/"+request.Operation
 	req:=httptest.NewRequest("POST",target,bytes.NewReader(request.Payload))
@@ -237,3 +237,50 @@ func (s *Server) approvalAction(w http.ResponseWriter,r *http.Request) {
 	jsonOut(w,200,map[string]any{"approval_id":approvalID,"status":"approved","result":json.RawMessage(recorder.Body.Bytes())})
 }
 
+
+type SettlementLine struct {
+	Reference string `json:"reference"`
+	Amount int64 `json:"amount_minor"`
+	Currency string `json:"currency"`
+}
+func (s *Server) settlements(w http.ResponseWriter,r *http.Request) {
+	switch r.Method {
+	case "GET":
+		s.store.mu.RLock(); defer s.store.mu.RUnlock()
+		records:=s.controlRecordsLocked()
+		out:=make([]ControlRecord,0)
+		for _,rec:=range records { if rec.Type=="settlement" { out=append(out,rec) } }
+		jsonOut(w,200,map[string]any{"settlements":out,"count":len(out)})
+	case "POST":
+		var in struct { Lines []SettlementLine `json:"lines"` }
+		if err:=decode(r,&in); err!=nil { fail(w,400,"invalid settlement statement"); return }
+		if len(in.Lines)==0 || len(in.Lines)>10000 { fail(w,400,"lines must contain between 1 and 10000 statement rows"); return }
+		s.store.mu.RLock()
+		matched:=make([]string,0)
+		unmatched:=make([]SettlementLine,0)
+		seen:=map[string]bool{}
+		for _,line:=range in.Lines {
+			found:=false
+			if line.Reference!="" && line.Amount>0 && validCurrency(line.Currency) && !seen[line.Reference] {
+				for _,tx:=range s.store.transactions {
+					if tx.Reference==line.Reference && tx.Amount==line.Amount && tx.Currency==line.Currency { found=true; break }
+				}
+			}
+			if found { matched=append(matched,line.Reference) } else { unmatched=append(unmatched,line) }
+			seen[line.Reference]=true
+		}
+		s.store.mu.RUnlock()
+		rec:=ControlRecord{Type:"settlement",ID:id("settlement"),Actor:actorFingerprint(r,s.insecure),Status:"completed",Details:map[string]any{"statement_count":len(in.Lines),"matched_count":len(matched),"unmatched_count":len(unmatched),"matched_references":matched,"unmatched_lines":unmatched}}
+		if err:=s.appendControl(rec); err!=nil { fail(w,500,"could not persist settlement report"); return }
+		jsonOut(w,201,rec)
+	default: fail(w,405,"method not allowed")
+	}
+}
+func (s *Server) settlementDetail(w http.ResponseWriter,r *http.Request) {
+	if r.Method!="GET" { fail(w,405,"method not allowed"); return }
+	idPath:=strings.Trim(strings.TrimPrefix(r.URL.Path,"/settlements/"),"/")
+	if idPath=="" || strings.Contains(idPath,"/") { fail(w,404,"settlement not found"); return }
+	s.store.mu.RLock(); defer s.store.mu.RUnlock()
+	for _,rec:=range s.controlRecordsLocked() { if rec.Type=="settlement" && rec.ID==idPath { jsonOut(w,200,rec); return } }
+	fail(w,404,"settlement not found")
+}
