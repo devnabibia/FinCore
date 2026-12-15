@@ -21,12 +21,13 @@ Keys must be at least 16 characters. Add `:ro` to a key to make it read-only. Th
 
 ## API
 
-All write requests require `Idempotency-Key`. Send `Authorization: Bearer <key>` except for `/health`.
+All money-moving requests require `Idempotency-Key`. Send `Authorization: Bearer <key>` except for `/health`.
 
 | Method | Path | Purpose |
 |---|---|---|
 | GET, POST | `/accounts` | List or create accounts |
 | GET | `/accounts/{id}` | Account and balance |
+| GET | `/accounts/{id}/anomalies` | MAD-based transaction outlier screening |
 | POST | `/deposit` | Credit a wallet |
 | POST | `/withdraw` | Debit a wallet |
 | POST | `/transfer` | Same-currency wallet transfer |
