@@ -86,6 +86,9 @@ func TestPostgresEventStoreRecoveryAndSingleWriter(t *testing.T) {
  if _,err=db.Exec("DROP TABLE IF EXISTS fincore_events");err!=nil{db.Close();t.Fatal(err)}
  db.Close()
  st,err:=openPostgresStore(dsn);if err!=nil{t.Fatal(err)}
+ var rlsEnabled bool
+ if err=st.db.QueryRow("SELECT relrowsecurity FROM pg_class WHERE oid='fincore_events'::regclass").Scan(&rlsEnabled);err!=nil{st.close();t.Fatal(err)}
+ if !rlsEnabled{st.close();t.Fatal("expected row-level security on fincore_events")}
  a:=Account{ID:"pg_wallet",Name:"Postgres wallet",Currency:"KES",Kind:"liability",NormalSide:"credit",CreatedAt:time.Now().UTC()}
  if err=st.append(Event{Kind:"account",Account:&a});err!=nil{st.close();t.Fatal(err)}
  tx,err:=st.post("pg-deposit-1","deposit","integration","KES",500,[]Entry{{AccountID:"system:cash:KES",Currency:"KES",Debit:500},{AccountID:a.ID,Currency:"KES",Credit:500}})
