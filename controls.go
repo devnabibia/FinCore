@@ -91,18 +91,20 @@ func (s *Server) controlMiddleware(next http.Handler) http.Handler {
 			body,err:=io.ReadAll(http.MaxBytesReader(w,r.Body,1<<20))
 			if err!=nil { fail(w,http.StatusRequestEntityTooLarge,"request body is too large"); s.writeAudit(r,http.StatusRequestEntityTooLarge); return }
 			r.Body=io.NopCloser(bytes.NewReader(body))
-			var input struct { Amount int64 `json:"amount_minor"` }
+			var input struct { Amount int64 `json:"amount_minor"`; Principal int64 `json:"principal_minor"` }
 			_ = json.Unmarshal(body,&input)
+			amount:=input.Amount
+			if amount==0 { amount=input.Principal }
 			maxTx:=envLimit("FINCORE_MAX_TRANSACTION_MINOR")
-			if maxTx>0 && input.Amount>maxTx { fail(w,http.StatusUnprocessableEntity,"transaction exceeds FINCORE_MAX_TRANSACTION_MINOR"); s.writeAudit(r,http.StatusUnprocessableEntity); return }
+			if maxTx>0 && amount>maxTx { fail(w,http.StatusUnprocessableEntity,"transaction exceeds FINCORE_MAX_TRANSACTION_MINOR"); s.writeAudit(r,http.StatusUnprocessableEntity); return }
 			maxDay:=envLimit("FINCORE_MAX_DAILY_MINOR")
-			if maxDay>0 && input.Amount>0 {
+			if maxDay>0 && amount>0 {
 				s.store.mu.RLock()
 				var used int64
 				start:=time.Now().UTC().Truncate(24*time.Hour)
-				for _,tx:=range s.store.transactions { if !tx.CreatedAt.Before(start) { used+=tx.Amount } }
+				for _,tx:=range s.store.transactions { if !tx.CreatedAt.Before(start) { if tx.Amount>maxDay-used { used=maxDay; break }; used+=tx.Amount } }
 				s.store.mu.RUnlock()
-				if used>maxDay || input.Amount>maxDay-used { fail(w,http.StatusTooManyRequests,"daily ledger volume limit reached"); s.writeAudit(r,http.StatusTooManyRequests); return }
+				if used>maxDay || amount>maxDay-used { fail(w,http.StatusTooManyRequests,"daily ledger volume limit reached"); s.writeAudit(r,http.StatusTooManyRequests); return }
 			}
 			rec:=&statusWriter{ResponseWriter:w}
 			next.ServeHTTP(rec,r)
