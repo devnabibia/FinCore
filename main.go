@@ -217,7 +217,9 @@ func main(){
 	for _,part:=range strings.Split(raw,","){part=strings.TrimSpace(part);if part==""{continue};ro:=strings.HasSuffix(part,":ro");key:=strings.TrimSuffix(part,":ro");if len(key)<16{log.Fatal("FINCORE_API_KEYS entries must be at least 16 characters")};keys[key]=ro}
 	if len(keys)==0&&!insecure{log.Fatal("set FINCORE_API_KEYS (16+ characters; append :ro for read-only) or explicitly set FINCORE_INSECURE=1")}
 	var st *Store;var err error;dsn:=os.Getenv("DATABASE_URL");if dsn==""&&os.Getenv("FINCORE_REQUIRE_DATABASE")=="1"{log.Fatal("DATABASE_URL is required when FINCORE_REQUIRE_DATABASE=1")};if dsn!=""{st,err=openPostgresStore(dsn)}else{st,err=openStore(journal)};if err!=nil{log.Fatal(err)};defer st.close()
-	srv:=&http.Server{Addr:addr,Handler:(&Server{store:st,keys:keys,insecure:insecure}).handler(),ReadHeaderTimeout:5*time.Second,ReadTimeout:15*time.Second,WriteTimeout:30*time.Second,IdleTimeout:60*time.Second}
+	server:=&Server{store:st,keys:keys,insecure:insecure}
+	if os.Getenv("FINCORE_WEBHOOK_ENCRYPTION_KEY")!="" { go server.runWebhookDispatcher(context.Background(),30*time.Second) }
+	srv:=&http.Server{Addr:addr,Handler:server.handler(),ReadHeaderTimeout:5*time.Second,ReadTimeout:15*time.Second,WriteTimeout:30*time.Second,IdleTimeout:60*time.Second}
 	backend:="JSONL journal";if st.db!=nil{backend="PostgreSQL"};log.Printf("FinCore listening on %s; backend=%s; auth=%t",addr,backend,!insecure)
 	log.Fatal(srv.ListenAndServe())
 }
