@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"embed"
 	"errors"
 	"fmt"
 	"io"
@@ -21,6 +22,9 @@ import (
 
 	_ "github.com/jackc/pgx/v5/stdlib"
 )
+
+//go:embed website/index.html
+var websiteFS embed.FS
 
 type Account struct {
 	ID string `json:"id"`
@@ -135,6 +139,7 @@ func decode(r *http.Request,v any)error{d:=json.NewDecoder(http.MaxBytesReader(n
 func(s *Server) auth(next http.HandlerFunc)http.HandlerFunc{return func(w http.ResponseWriter,r *http.Request){if r.URL.Path=="/health"{next(w,r);return};if s.insecure{next(w,r);return};h:=strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"),"Bearer "));if h==""||h==r.Header.Get("Authorization"){fail(w,401,"missing bearer token");return};ro,ok:=s.keys[h];if !ok{fail(w,401,"invalid bearer token");return};if ro&&r.Method!="GET"&&r.URL.Path!="/health"{fail(w,403,"read-only API key");return};next(w,r)}}
 func(s *Server) handler()http.Handler{
 	m:=http.NewServeMux()
+	m.HandleFunc("/",func(w http.ResponseWriter,r *http.Request){if r.URL.Path!="/" {http.NotFound(w,r);return};w.Header().Set("Content-Type","text/html; charset=utf-8");http.ServeFileFS(w,r,websiteFS,"website/index.html")})
 	m.HandleFunc("/health",s.auth(s.health))
 	m.HandleFunc("/accounts",s.auth(s.accounts))
 	m.HandleFunc("/accounts/",s.auth(s.account));m.HandleFunc("/transactions",s.auth(s.transactions))
