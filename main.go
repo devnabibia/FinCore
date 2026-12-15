@@ -123,7 +123,7 @@ func openPostgresStore(dsn string)(*Store,error){
  return s,nil
 }
 
-type Server struct{store *Store; keys map[string]bool; insecure bool; limitMu sync.Mutex}
+type Server struct{store *Store; keys map[string]bool; insecure bool; limitMu sync.Mutex; webhookMu sync.Mutex}
 func jsonOut(w http.ResponseWriter,status int,v any){w.Header().Set("Content-Type","application/json");w.WriteHeader(status);_ = json.NewEncoder(w).Encode(v)}
 func fail(w http.ResponseWriter,status int,msg string){jsonOut(w,status,map[string]any{"error":msg})}
 func decode(r *http.Request,v any)error{d:=json.NewDecoder(http.MaxBytesReader(nil,r.Body,1<<20));d.DisallowUnknownFields();return d.Decode(v)}
@@ -144,6 +144,8 @@ func(s *Server) handler()http.Handler{
 	m.HandleFunc("/approvals/",s.auth(s.approvalAction))
 	m.HandleFunc("/settlements",s.auth(s.settlements))
 	m.HandleFunc("/settlements/",s.auth(s.settlementDetail))
+	m.HandleFunc("/webhooks",s.auth(s.webhooks))
+	m.HandleFunc("/webhooks/",s.auth(s.webhookAction))
 	return securityHeaders(s.controlMiddleware(m))
 }
 func securityHeaders(next http.Handler)http.Handler{return http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){w.Header().Set("X-Content-Type-Options","nosniff");w.Header().Set("Cache-Control","no-store");w.Header().Set("Referrer-Policy","no-referrer");next.ServeHTTP(w,r)})}
