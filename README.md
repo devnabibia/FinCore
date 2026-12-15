@@ -17,7 +17,7 @@ go test ./...
 FINCORE_API_KEYS="replace-with-a-long-secret-key" FINCORE_ADDR=0.0.0.0:8080 FINCORE_JOURNAL=./data/fincore.journal go run .
 ```
 
-Keys must be at least 16 characters. Add `:ro` to a key to make it read-only. The service refuses to start without keys unless `FINCORE_INSECURE=1` is explicitly set for local development. `/health` is public. When `DATABASE_URL` is set, FinCore automatically creates `fincore_events` and stores each committed event in PostgreSQL. Without it, the local JSONL journal is used. Back up the database and test restores regularly.
+Keys must be at least 16 characters. Add `:ro` to a key to make it read-only. The service refuses to start without keys unless `FINCORE_INSECURE=1` is explicitly set for local development. `/health` is public. When `DATABASE_URL` is set, FinCore automatically creates `fincore_events` and stores each committed event in PostgreSQL. Without it, the local JSONL journal is used. Render is configured to require `DATABASE_URL`, so it will not silently fall back to ephemeral disk. Back up the database and test restores regularly.
 
 ## API
 
