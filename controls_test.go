@@ -1,12 +1,15 @@
 package main
 
 import (
+	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func controlTestServer(t *testing.T, insecure bool) (*Server, func()) {
@@ -89,4 +92,14 @@ func TestWebhookOutboxDeduplicatesAndRejectsUnsafeURLs(t *testing.T) {
 	if count!=1 { t.Fatalf("outbox event count=%d want 1",count) }
 	if _,err:=validateWebhookURL("http://example.com/hook"); err==nil { t.Fatal("expected non-HTTPS webhook to be rejected") }
 	if _,err:=validateWebhookURL("https://127.0.0.1/hook"); err==nil { t.Fatal("expected loopback webhook to be rejected") }
+}
+
+func TestWebhookSecretEncryptionRequiresAndUsesConfiguredKey(t *testing.T) {
+ t.Setenv("FINCORE_WEBHOOK_ENCRYPTION_KEY",base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7},32)))
+ ciphertext,err:=encryptWebhookSecret("webhook-secret-value")
+ if err!=nil { t.Fatal(err) }
+ plain,err:=decryptWebhookSecret(ciphertext)
+ if err!=nil || plain!="webhook-secret-value" { t.Fatalf("decrypt failed: %v",err) }
+ t.Setenv("FINCORE_WEBHOOK_ENCRYPTION_KEY","")
+ if _,err:=encryptWebhookSecret("another-secret"); err==nil { t.Fatal("expected missing encryption key to be rejected") }
 }
