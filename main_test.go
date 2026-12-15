@@ -56,3 +56,23 @@ func TestFXRateAndLoanEventsRecoverAtomically(t *testing.T) {
  if _,ok:=recovered.loans[loan.ID];!ok{t.Fatal("loan record was not recovered")}
  if got:=recovered.idempotency["loan-key-123"].ID;got!=tx.ID{t.Fatalf("transaction id=%s want %s",got,tx.ID)}
 }
+
+func TestTransactionHistoryAndAccountStatement(t *testing.T) {
+ path:=filepath.Join(t.TempDir(),"history.jsonl")
+ st,err:=openStore(path);if err!=nil{t.Fatal(err)};defer st.file.Close()
+ a:=Account{ID:"wallet_a",Name:"A",Currency:"KES",Kind:"liability",NormalSide:"credit"}
+ b:=Account{ID:"wallet_b",Name:"B",Currency:"KES",Kind:"liability",NormalSide:"credit"}
+ if err=st.append(Event{Kind:"account",Account:&a});err!=nil{t.Fatal(err)}
+ if err=st.append(Event{Kind:"account",Account:&b});err!=nil{t.Fatal(err)}
+ _,err=st.post("hist-1","deposit","first","KES",100,[]Entry{{AccountID:"system:cash:KES",Currency:"KES",Debit:100},{AccountID:a.ID,Currency:"KES",Credit:100}})
+ if err!=nil{t.Fatal(err)}
+ _,err=st.post("hist-2","transfer","second","KES",40,[]Entry{{AccountID:a.ID,Currency:"KES",Debit:40},{AccountID:b.ID,Currency:"KES",Credit:40}})
+ if err!=nil{t.Fatal(err)}
+ h:=(&Server{store:st,insecure:true}).handler()
+ req:=httptest.NewRequest("GET","/transactions?limit=1",nil);rr:=httptest.NewRecorder();h.ServeHTTP(rr,req)
+ if rr.Code!=200||!strings.Contains(rr.Body.String(),"\"count\":2")||!strings.Contains(rr.Body.String(),"\"limit\":1"){t.Fatalf("unexpected transaction page: %d %s",rr.Code,rr.Body.String())}
+ req=httptest.NewRequest("GET","/accounts/wallet_a/transactions",nil);rr=httptest.NewRecorder();h.ServeHTTP(rr,req)
+ if rr.Code!=200||!strings.Contains(rr.Body.String(),"\"account_id\":\"wallet_a\"")||!strings.Contains(rr.Body.String(),"\"count\":2"){t.Fatalf("unexpected account statement: %d %s",rr.Code,rr.Body.String())}
+ req=httptest.NewRequest("GET","/transactions?limit=999",nil);rr=httptest.NewRecorder();h.ServeHTTP(rr,req)
+ if rr.Code!=400{t.Fatalf("invalid page limit status=%d",rr.Code)}
+}
