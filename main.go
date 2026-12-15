@@ -142,6 +142,8 @@ func(s *Server) handler()http.Handler{
 	m.HandleFunc("/admin/limits",s.auth(s.limits))
 	m.HandleFunc("/approvals",s.auth(s.approvals))
 	m.HandleFunc("/approvals/",s.auth(s.approvalAction))
+	m.HandleFunc("/settlements",s.auth(s.settlements))
+	m.HandleFunc("/settlements/",s.auth(s.settlementDetail))
 	return securityHeaders(s.controlMiddleware(m))
 }
 func securityHeaders(next http.Handler)http.Handler{return http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){w.Header().Set("X-Content-Type-Options","nosniff");w.Header().Set("Cache-Control","no-store");w.Header().Set("Referrer-Policy","no-referrer");next.ServeHTTP(w,r)})}
