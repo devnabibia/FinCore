@@ -207,19 +207,29 @@ func (s *Server) reverse(w http.ResponseWriter,r *http.Request) {
 	tx:=Transaction{ID:id("txn"),Type:"reversal",Reference:original.ID,Description:"Reversal of "+original.ID,Currency:original.Currency,Amount:original.Amount,Entries:inverse,CreatedAt:time.Now().UTC()}
 	eventKind:="transaction"
 	var updatedLoan *Loan
-	if original.Type=="loan_disbursement" || original.Type=="loan_repayment" {
+	if original.Type=="loan_disbursement" || original.Type=="loan_repayment" || original.Type=="loan_interest_accrual" {
 		loan,ok:=s.store.loans[original.Reference]
 		if !ok { fail(w,409,"linked loan record is missing; reversal refused"); return }
 		if original.Type=="loan_disbursement" {
-			if loan.Status!="active" || loan.Outstanding!=loan.Principal { fail(w,409,"loan disbursement cannot be reversed after repayments or status changes"); return }
+			if loan.Status!="active" || loan.Outstanding!=loan.Principal || loan.InterestOutstanding!=0 { fail(w,409,"loan disbursement cannot be reversed after repayments or interest accrual"); return }
 			loan.Status="cancelled"
 			loan.Outstanding=0
 			eventKind="loan_disbursement_reversal"
-		} else {
-			if original.Amount>loan.Principal-loan.Outstanding { fail(w,409,"loan repayment reversal would exceed original principal"); return }
-			loan.Outstanding+=original.Amount
+		} else if original.Type=="loan_repayment" {
+			var principalPaid, interestPaid int64
+			for _, entry := range original.Entries {
+				if entry.AccountID=="system:loans:"+original.Currency { principalPaid += entry.Credit }
+				if entry.AccountID=="system:loan_interest_receivable:"+original.Currency { interestPaid += entry.Credit }
+			}
+			if principalPaid>loan.Principal-loan.Outstanding { fail(w,409,"loan repayment reversal would exceed original principal"); return }
+			loan.Outstanding += principalPaid
+			loan.InterestOutstanding += interestPaid
 			loan.Status="active"
 			eventKind="loan_repayment_reversal"
+		} else {
+			if original.Amount>loan.InterestOutstanding { fail(w,409,"interest accrual cannot be reversed after the interest has been repaid"); return }
+			loan.InterestOutstanding -= original.Amount
+			eventKind="loan_interest_accrual_reversal"
 		}
 		updatedLoan=&loan
 	}
