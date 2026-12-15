@@ -138,3 +138,30 @@ func TestDailyLimitDoesNotMixCurrencies(t *testing.T) {
 	rr:=httptest.NewRecorder(); h.ServeHTTP(rr,req)
 	if rr.Code!=204 { t.Fatalf("KES transaction should not count USD volume; status=%d body=%s",rr.Code,rr.Body.String()) }
 }
+
+func TestLoanDisbursementReversalCancelsLoan(t *testing.T) {
+	s,closeFn:=controlTestServer(t,true); defer closeFn()
+	a:=Account{ID:"wallet_loan_reverse",Name:"Wallet",Currency:"KES",Kind:"liability",NormalSide:"credit"}
+	if err:=s.store.append(Event{Kind:"account",Account:&a}); err!=nil { t.Fatal(err) }
+	loan:=Loan{ID:"loan_reverse",AccountID:a.ID,Principal:1000,Outstanding:1000,Status:"active"}
+	tx:=Transaction{ID:"loan_disbursement_tx",Type:"loan_disbursement",Reference:loan.ID,Currency:"KES",Amount:1000,Entries:[]Entry{{AccountID:"system:loans:KES",Currency:"KES",Debit:1000},{AccountID:a.ID,Currency:"KES",Credit:1000}},CreatedAt:time.Now().UTC()}
+	if err:=s.store.append(Event{Kind:"loan_disbursement",Tx:&tx,Loan:&loan,IdempotencyKey:"loan-reverse-fund"}); err!=nil { t.Fatal(err) }
+	req:=httptest.NewRequest("POST","/transactions/"+tx.ID+"/reverse",nil); req.Header.Set("Idempotency-Key","loan-reverse-1")
+	rr:=httptest.NewRecorder(); s.reverse(rr,req)
+	if rr.Code!=201 { t.Fatalf("loan disbursement reversal status=%d %s",rr.Code,rr.Body.String()) }
+	if got:=s.store.loans[loan.ID]; got.Status!="cancelled" || got.Outstanding!=0 { t.Fatalf("loan after reversal=%+v",got) }
+	if got:=s.store.balance(a.ID); got!=0 { t.Fatalf("wallet balance after loan reversal=%d",got) }
+}
+
+func TestLoanRepaymentReversalRestoresOutstandingPrincipal(t *testing.T) {
+	s,closeFn:=controlTestServer(t,true); defer closeFn()
+	a:=Account{ID:"wallet_loan_repay_reverse",Name:"Wallet",Currency:"KES",Kind:"liability",NormalSide:"credit"}
+	if err:=s.store.append(Event{Kind:"account",Account:&a}); err!=nil { t.Fatal(err) }
+	loan:=Loan{ID:"loan_repay_reverse",AccountID:a.ID,Principal:1000,Outstanding:600,Status:"active"}
+	tx:=Transaction{ID:"loan_repayment_tx",Type:"loan_repayment",Reference:loan.ID,Currency:"KES",Amount:400,Entries:[]Entry{{AccountID:a.ID,Currency:"KES",Debit:400},{AccountID:"system:loans:KES",Currency:"KES",Credit:400}},CreatedAt:time.Now().UTC()}
+	if err:=s.store.append(Event{Kind:"loan_repayment",Tx:&tx,Loan:&loan,IdempotencyKey:"loan-repayment-original"}); err!=nil { t.Fatal(err) }
+	req:=httptest.NewRequest("POST","/transactions/"+tx.ID+"/reverse",nil); req.Header.Set("Idempotency-Key","loan-repayment-reversal")
+	rr:=httptest.NewRecorder(); s.reverse(rr,req)
+	if rr.Code!=201 { t.Fatalf("loan repayment reversal status=%d %s",rr.Code,rr.Body.String()) }
+	if got:=s.store.loans[loan.ID]; got.Status!="active" || got.Outstanding!=1000 { t.Fatalf("loan after repayment reversal=%+v",got) }
+}
