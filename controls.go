@@ -3,12 +3,18 @@ package main
 import (
 	"bytes"
 	"crypto/sha256"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/tls"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"log"
+	"net"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -26,9 +32,9 @@ type ControlRecord struct {
 	Details map[string]any `json:"details,omitempty"`
 }
 
-type statusWriter struct { http.ResponseWriter; status int }
+type statusWriter struct { http.ResponseWriter; status int; body bytes.Buffer }
 func (w *statusWriter) WriteHeader(code int) { if w.status == 0 { w.status = code }; w.ResponseWriter.WriteHeader(code) }
-func (w *statusWriter) Write(p []byte) (int,error) { if w.status == 0 { w.WriteHeader(http.StatusOK) }; return w.ResponseWriter.Write(p) }
+func (w *statusWriter) Write(p []byte) (int,error) { if w.status == 0 { w.WriteHeader(http.StatusOK) }; _,_ = w.body.Write(p); return w.ResponseWriter.Write(p) }
 
 func actorFingerprint(r *http.Request, insecure bool) string {
 	if insecure { return "insecure-mode" }
@@ -98,6 +104,7 @@ func (s *Server) controlMiddleware(next http.Handler) http.Handler {
 			next.ServeHTTP(rec,r)
 			if rec.status==0 { rec.status=http.StatusOK }
 			s.writeAudit(r,rec.status)
+			if rec.status>=200 && rec.status<300 { s.queueWebhookEvent(rec.body.Bytes()) }
 			return
 		}
 		rec:=&statusWriter{ResponseWriter:w}
@@ -105,6 +112,7 @@ func (s *Server) controlMiddleware(next http.Handler) http.Handler {
 		if r.Method=="POST" {
 			if rec.status==0 { rec.status=http.StatusOK }
 			s.writeAudit(r,rec.status)
+			if rec.status>=200 && rec.status<300 { s.queueWebhookEvent(rec.body.Bytes()) }
 		}
 	})
 }
@@ -283,4 +291,148 @@ func (s *Server) settlementDetail(w http.ResponseWriter,r *http.Request) {
 	s.store.mu.RLock(); defer s.store.mu.RUnlock()
 	for _,rec:=range s.controlRecordsLocked() { if rec.Type=="settlement" && rec.ID==idPath { jsonOut(w,200,rec); return } }
 	fail(w,404,"settlement not found")
+}
+
+type webhookConfig struct { URL string `json:"url"`; Secret string `json:"secret"` }
+
+func validateWebhookURL(raw string) (*url.URL,error) {
+	u,err:=url.ParseRequestURI(raw)
+	if err!=nil { return nil,err }
+	if u.Scheme!="https" || u.Hostname()=="" || u.User!=nil || u.Fragment!="" { return nil,fmt.Errorf("webhook URL must be an HTTPS URL without credentials or fragments") }
+	if p:=u.Port(); p!="" && p!="443" { return nil,fmt.Errorf("webhook URL must use port 443") }
+	ctx,cancel:=context.WithTimeout(context.Background(),4*time.Second); defer cancel()
+	ips,err:=net.DefaultResolver.LookupIPAddr(ctx,u.Hostname())
+	if err!=nil || len(ips)==0 { return nil,fmt.Errorf("webhook host could not be resolved") }
+	for _,entry:=range ips {
+		ip:=entry.IP
+		if !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() {
+			return nil,fmt.Errorf("webhook host must resolve only to public IP addresses")
+		}
+	}
+	return u,nil
+}
+
+func safeWebhookClient(host string) *http.Client {
+	dialer:=&net.Dialer{Timeout:4*time.Second,KeepAlive:20*time.Second}
+	transport:=&http.Transport{
+		TLSClientConfig:&tls.Config{MinVersion:tls.VersionTLS12},
+		DialContext:func(ctx context.Context,network,address string)(net.Conn,error){
+			_,port,err:=net.SplitHostPort(address); if err!=nil { return nil,err }
+			ctx,cancel:=context.WithTimeout(ctx,4*time.Second); defer cancel()
+			ips,err:=net.DefaultResolver.LookupIPAddr(ctx,host); if err!=nil { return nil,err }
+			for _,entry:=range ips {
+				ip:=entry.IP
+				if !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() { return nil,fmt.Errorf("webhook host resolved to a non-public address") }
+			}
+			for _,entry:=range ips {
+				conn,err:=dialer.DialContext(ctx,network,net.JoinHostPort(entry.IP.String(),port))
+				if err==nil { return conn,nil }
+			}
+			return nil,fmt.Errorf("could not connect to webhook host")
+		},
+	}
+	return &http.Client{Timeout:8*time.Second,Transport:transport,CheckRedirect:func(*http.Request,[]*http.Request)error{return http.ErrUseLastResponse}}
+}
+
+func (s *Server) queueWebhookEvent(response []byte) {
+	if len(response)==0 { return }
+	var tx Transaction
+	if json.Unmarshal(response,&tx)==nil && tx.ID!="" {
+		s.persistWebhookEvent(tx); return
+	}
+	var wrapped map[string]json.RawMessage
+	if json.Unmarshal(response,&wrapped)!=nil { return }
+	for _,key:=range []string{"transaction","result"} {
+		raw:=wrapped[key]; if len(raw)==0 { continue }
+		if json.Unmarshal(raw,&tx)==nil && tx.ID!="" { s.persistWebhookEvent(tx); return }
+		var nested map[string]json.RawMessage
+		if json.Unmarshal(raw,&nested)==nil {
+			if item:=nested["transaction"]; len(item)>0 && json.Unmarshal(item,&tx)==nil && tx.ID!="" { s.persistWebhookEvent(tx); return }
+		}
+	}
+}
+
+func (s *Server) persistWebhookEvent(tx Transaction) {
+	s.webhookMu.Lock(); defer s.webhookMu.Unlock()
+	eventID:="event_"+tx.ID
+	s.store.mu.RLock()
+	for _,rec:=range s.controlRecordsLocked() { if rec.Type=="webhook_event" && rec.ID==eventID { s.store.mu.RUnlock(); return } }
+	s.store.mu.RUnlock()
+	payload,err:=json.Marshal(map[string]any{"id":eventID,"type":"transaction.posted","created_at":time.Now().UTC(),"data":tx})
+	if err!=nil { return }
+	if err=s.appendControl(ControlRecord{Type:"webhook_event",ID:eventID,Operation:"transaction.posted",Payload:payload,Status:"pending"}); err!=nil { log.Printf("webhook outbox persistence failed: %v",err) }
+}
+
+func (s *Server) webhooks(w http.ResponseWriter,r *http.Request) {
+	switch r.Method {
+	case "GET":
+		s.store.mu.RLock(); defer s.store.mu.RUnlock()
+		out:=make([]map[string]any,0)
+		for _,rec:=range s.controlRecordsLocked() {
+			if rec.Type!="webhook_registration" { continue }
+			var cfg webhookConfig; if json.Unmarshal(rec.Payload,&cfg)!=nil { continue }
+			out=append(out,map[string]any{"id":rec.ID,"url":cfg.URL,"created_at":rec.CreatedAt})
+		}
+		jsonOut(w,200,map[string]any{"webhooks":out,"count":len(out)})
+	case "POST":
+		var in struct { URL string `json:"url"` }
+		if err:=decode(r,&in); err!=nil { fail(w,400,"invalid webhook registration"); return }
+		u,err:=validateWebhookURL(in.URL); if err!=nil { fail(w,422,err.Error()); return }
+		secretBytes:=make([]byte,32)
+		if _,err=rand.Read(secretBytes); err!=nil { fail(w,500,"could not generate webhook secret"); return }
+		secret:=base64.RawURLEncoding.EncodeToString(secretBytes)
+		payload,_:=json.Marshal(webhookConfig{URL:u.String(),Secret:secret})
+		rec:=ControlRecord{Type:"webhook_registration",ID:id("hook"),Payload:payload,Status:"active"}
+		if err=s.appendControl(rec); err!=nil { fail(w,500,"could not persist webhook registration"); return }
+		jsonOut(w,201,map[string]any{"id":rec.ID,"url":u.String(),"secret":secret,"message":"Store this signing secret now; it will not be shown again."})
+	default: fail(w,405,"method not allowed")
+	}
+}
+
+func (s *Server) webhookAction(w http.ResponseWriter,r *http.Request) {
+	if r.Method!="POST" { fail(w,405,"method not allowed"); return }
+	path:=strings.Trim(strings.TrimPrefix(r.URL.Path,"/webhooks/"),"/")
+	if !strings.HasSuffix(path,"/deliver") { fail(w,404,"webhook action not found"); return }
+	hookID:=strings.TrimSuffix(path,"/deliver")
+	if hookID=="" || strings.Contains(hookID,"/") { fail(w,404,"webhook not found"); return }
+	s.store.mu.RLock()
+	records:=s.controlRecordsLocked()
+	s.store.mu.RUnlock()
+	var cfg webhookConfig
+	found:=false
+	events:=make([]ControlRecord,0)
+	delivered:=map[string]bool{}
+	for _,rec:=range records {
+		if rec.Type=="webhook_registration" && rec.ID==hookID { found=json.Unmarshal(rec.Payload,&cfg)==nil }
+		if rec.Type=="webhook_event" { events=append(events,rec) }
+		if rec.Type=="webhook_delivery" && rec.Status=="delivered" && rec.Details!=nil && rec.Details["webhook_id"]==hookID {
+			if eventID,ok:=rec.Details["event_id"].(string); ok { delivered[eventID]=true }
+		}
+	}
+	if !found { fail(w,404,"webhook not found"); return }
+	u,err:=validateWebhookURL(cfg.URL); if err!=nil { fail(w,422,"webhook destination is no longer considered safe"); return }
+	sent,failed:=0,0
+	for _,event:=range events {
+		if delivered[event.ID] { continue }
+		if sent+failed>=100 { break }
+		reqBody:=bytes.NewReader(event.Payload)
+		ctx,cancel:=context.WithTimeout(r.Context(),10*time.Second)
+		req,reqErr:=http.NewRequestWithContext(ctx,"POST",u.String(),reqBody)
+		if reqErr!=nil { cancel(); failed++; continue }
+		mac:=hmac.New(sha256.New,[]byte(cfg.Secret)); _,_=mac.Write(event.Payload)
+		req.Header.Set("Content-Type","application/json")
+		req.Header.Set("X-FinCore-Event",event.Operation)
+		req.Header.Set("X-FinCore-Event-ID",event.ID)
+		req.Header.Set("X-FinCore-Signature","sha256="+hex.EncodeToString(mac.Sum(nil)))
+		resp,sendErr:=safeWebhookClient(u.Hostname()).Do(req)
+		httpStatus:=0
+		if sendErr==nil { httpStatus=resp.StatusCode; _,_=io.Copy(io.Discard,io.LimitReader(resp.Body,1024)); _=resp.Body.Close() }
+		cancel()
+		status:="failed"
+		if sendErr==nil && httpStatus>=200 && httpStatus<300 { status="delivered"; sent++ } else { failed++ }
+		details:=map[string]any{"webhook_id":hookID,"event_id":event.ID,"http_status":httpStatus}
+		if sendErr!=nil { details["error"]=sendErr.Error() }
+		if err:=s.appendControl(ControlRecord{Type:"webhook_delivery",ID:id("delivery"),Actor:actorFingerprint(r,s.insecure),Status:status,Details:details}); err!=nil { log.Printf("webhook delivery record failed: %v",err) }
+	}
+	jsonOut(w,200,map[string]any{"webhook_id":hookID,"delivered":sent,"failed":failed,"processed":sent+failed,"remaining":len(events)-len(delivered)-sent-failed})
 }
