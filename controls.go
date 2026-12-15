@@ -5,11 +5,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"log"
 	"os"
 	"strconv"
 	"strings"
@@ -58,7 +57,7 @@ func (s *Server) controlRecordsLocked() []ControlRecord {
 
 func (s *Server) writeAudit(r *http.Request, status int) {
 	rec := ControlRecord{Type:"audit",Actor:actorFingerprint(r,s.insecure),Operation:r.Method+" "+r.URL.Path,Status:strconv.Itoa(status)}
-	if err:=s.appendControl(rec); err!=nil { /* audit persistence failure is surfaced through service logs */ }
+	if err:=s.appendControl(rec); err!=nil { log.Printf("audit persistence failed: %v",err) }
 }
 
 func moneyRoute(path string) bool {
@@ -219,5 +218,3 @@ func (s *Server) approvalAction(w http.ResponseWriter,r *http.Request) {
 	jsonOut(w,200,map[string]any{"approval_id":approvalID,"status":"approved","result":json.RawMessage(recorder.Body.Bytes())})
 }
 
-var _ = errors.New
-var _ = fmt.Sprintf
