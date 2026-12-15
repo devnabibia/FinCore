@@ -123,3 +123,18 @@ func TestDailyVolumeLimitRejectsAdditionalLedgerVolume(t *testing.T) {
 	rr:=httptest.NewRecorder(); h.ServeHTTP(rr,req)
 	if rr.Code!=429 { t.Fatalf("daily volume limit status=%d",rr.Code) }
 }
+
+func TestDailyLimitDoesNotMixCurrencies(t *testing.T) {
+	t.Setenv("FINCORE_MAX_TRANSACTION_MINOR","0")
+	t.Setenv("FINCORE_MAX_DAILY_MINOR","100")
+	s,closeFn:=controlTestServer(t,true); defer closeFn()
+	kes:=Account{ID:"wallet_kes_daily",Name:"KES",Currency:"KES",Kind:"liability",NormalSide:"credit"}
+	usd:=Account{ID:"wallet_usd_daily",Name:"USD",Currency:"USD",Kind:"liability",NormalSide:"credit"}
+	if err:=s.store.append(Event{Kind:"account",Account:&kes}); err!=nil { t.Fatal(err) }
+	if err:=s.store.append(Event{Kind:"account",Account:&usd}); err!=nil { t.Fatal(err) }
+	if _,err:=s.store.post("usd-daily-fund","deposit","USD fund","USD",100,[]Entry{{AccountID:"system:cash:USD",Currency:"USD",Debit:100},{AccountID:usd.ID,Currency:"USD",Credit:100}}); err!=nil { t.Fatal(err) }
+	h:=s.controlMiddleware(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){ w.WriteHeader(204) }))
+	req:=httptest.NewRequest("POST","/withdraw",strings.NewReader(`{"account_id":"wallet_kes_daily","amount_minor":60}`))
+	rr:=httptest.NewRecorder(); h.ServeHTTP(rr,req)
+	if rr.Code!=204 { t.Fatalf("KES transaction should not count USD volume; status=%d body=%s",rr.Code,rr.Body.String()) }
+}
