@@ -241,7 +241,7 @@ func (s *Server) approvalAction(w http.ResponseWriter,r *http.Request) {
 		s.store.mu.RLock()
 		var used int64
 		start:=time.Now().UTC().Truncate(24*time.Hour)
-		for _,tx:=range s.store.transactions { if !tx.CreatedAt.Before(start) { used+=tx.Amount } }
+		for _,tx:=range s.store.transactions { if !tx.CreatedAt.Before(start) { if tx.Amount>maxDay-used { used=maxDay; break }; used+=tx.Amount } }
 		s.store.mu.RUnlock()
 		if used>maxDay || amount>maxDay-used { fail(w,429,"daily ledger volume limit reached"); return }
 	}
