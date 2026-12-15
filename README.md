@@ -77,7 +77,7 @@ The machine-readable API contract is in [openapi.yaml](./openapi.yaml).
 - **Reversals:** `POST /transactions/{id}/reverse` creates a compensating double-entry transaction. Original ledger events are never edited or deleted. A transaction can only be reversed once, and reversals that would make a customer wallet negative are rejected.
 - **Audit history:** `GET /admin/audit` returns the latest 500 write-attempt audit events. API credentials are represented by SHA-256 fingerprints; raw API keys and request bodies are not stored.
 - **Maker-checker approvals:** `POST /approvals` submits a withdrawal or transfer for approval. A different API key must call `POST /approvals/{id}/approve`. Approval execution is idempotent. Approvals are unavailable when insecure mode is enabled.
-- **Transaction limits:** Set `FINCORE_MAX_TRANSACTION_MINOR` and `FINCORE_MAX_DAILY_MINOR` to positive integer minor-unit values. Both default to zero (disabled). The daily limit is a global ledger-volume limit, not a per-customer limit. View active settings at `GET /admin/limits`.
+- **Transaction limits:** Set `FINCORE_MAX_TRANSACTION_MINOR` and `FINCORE_MAX_DAILY_MINOR` to positive integer minor-unit values. Both default to zero (disabled). The daily limit is a global ledger-volume limit per currency, not a per-customer limit. View active settings at `GET /admin/limits`.
 
 These controls are initial platform safeguards. Configure limits before processing live value, monitor audit storage, and have financial operations reviewed before production use.
 
