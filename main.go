@@ -53,6 +53,8 @@ type Loan struct {
 	AnnualRateBPS int64 `json:"annual_rate_bps"`
 	Months int `json:"months"`
 	Outstanding int64 `json:"outstanding_minor"`
+	InterestOutstanding int64 `json:"interest_outstanding_minor"`
+	LastAccrualPeriod string `json:"last_interest_accrual_period,omitempty"`
 	Status string `json:"status"`
 	CreatedAt time.Time `json:"created_at"`
 }
@@ -89,7 +91,7 @@ func openStore(path string) (*Store,error) {
 	if err=sc.Err();err!=nil{f.Close();return nil,err}
 	_,err=f.Seek(0,io.SeekEnd);return s,err
 }
-func(s *Store) apply(e Event){switch e.Kind{case "account":if e.Account!=nil{s.accounts[e.Account.ID]=*e.Account};case "transaction":if e.Tx!=nil{s.transactions=append(s.transactions,*e.Tx);if e.IdempotencyKey!=""{s.idempotency[e.IdempotencyKey]=*e.Tx}};case "loan_disbursement":if e.Tx!=nil{s.transactions=append(s.transactions,*e.Tx);if e.IdempotencyKey!=""{s.idempotency[e.IdempotencyKey]=*e.Tx}};if e.Loan!=nil{s.loans[e.Loan.ID]=*e.Loan};case "loan_repayment":if e.Tx!=nil{s.transactions=append(s.transactions,*e.Tx);if e.IdempotencyKey!=""{s.idempotency[e.IdempotencyKey]=*e.Tx}};if e.Loan!=nil{s.loans[e.Loan.ID]=*e.Loan};case "loan_disbursement_reversal","loan_repayment_reversal":if e.Tx!=nil{s.transactions=append(s.transactions,*e.Tx);if e.IdempotencyKey!=""{s.idempotency[e.IdempotencyKey]=*e.Tx}};if e.Loan!=nil{s.loans[e.Loan.ID]=*e.Loan};case "loan":if e.Loan!=nil{s.loans[e.Loan.ID]=*e.Loan};case "fx":if e.FXBase!=""&&e.FXQuote!=""{s.fx[e.FXBase+":"+e.FXQuote]=e.FXRate};case "extension":if len(e.Extra)>0{s.extensions=append(s.extensions,append(json.RawMessage(nil),e.Extra...))}}}
+func(s *Store) apply(e Event){switch e.Kind{case "account":if e.Account!=nil{s.accounts[e.Account.ID]=*e.Account};case "transaction":if e.Tx!=nil{s.transactions=append(s.transactions,*e.Tx);if e.IdempotencyKey!=""{s.idempotency[e.IdempotencyKey]=*e.Tx}};case "loan_disbursement":if e.Tx!=nil{s.transactions=append(s.transactions,*e.Tx);if e.IdempotencyKey!=""{s.idempotency[e.IdempotencyKey]=*e.Tx}};if e.Loan!=nil{s.loans[e.Loan.ID]=*e.Loan};case "loan_interest_accrual","loan_repayment":if e.Tx!=nil{s.transactions=append(s.transactions,*e.Tx);if e.IdempotencyKey!=""{s.idempotency[e.IdempotencyKey]=*e.Tx}};if e.Loan!=nil{s.loans[e.Loan.ID]=*e.Loan};case "loan_disbursement_reversal","loan_repayment_reversal":if e.Tx!=nil{s.transactions=append(s.transactions,*e.Tx);if e.IdempotencyKey!=""{s.idempotency[e.IdempotencyKey]=*e.Tx}};if e.Loan!=nil{s.loans[e.Loan.ID]=*e.Loan};case "loan":if e.Loan!=nil{s.loans[e.Loan.ID]=*e.Loan};case "fx":if e.FXBase!=""&&e.FXQuote!=""{s.fx[e.FXBase+":"+e.FXQuote]=e.FXRate};case "extension":if len(e.Extra)>0{s.extensions=append(s.extensions,append(json.RawMessage(nil),e.Extra...))}}}
 func(s *Store) append(e Event)error{b,err:=json.Marshal(e);if err!=nil{return err};if s.db!=nil{if _,err=s.db.Exec("INSERT INTO fincore_events (payload) VALUES ($1::jsonb)",string(b));err!=nil{return err};s.apply(e);return nil};if s.file==nil{return errors.New("no persistence backend configured")};if _,err=s.file.Write(append(b,10));err!=nil{return err};if err=s.file.Sync();err!=nil{return err};s.apply(e);return nil}
 func(s *Store) close()error{if s.lockConn!=nil{_,_ = s.lockConn.ExecContext(context.Background(),"SELECT pg_advisory_unlock(714202612)") ;_ = s.lockConn.Close()};if s.db!=nil{return s.db.Close()};if s.file!=nil{return s.file.Close()};return nil}
 func id(prefix string)string{return fmt.Sprintf("%s_%d",prefix,time.Now().UnixNano())}
@@ -135,7 +137,7 @@ func(s *Server) handler()http.Handler{
 	m.HandleFunc("/accounts/",s.auth(s.account));m.HandleFunc("/transactions",s.auth(s.transactions))
 	m.HandleFunc("/deposit",s.auth(s.deposit));m.HandleFunc("/withdraw",s.auth(s.withdraw));m.HandleFunc("/transfer",s.auth(s.transfer))
 	m.HandleFunc("/fx/rates",s.auth(s.fxRates));m.HandleFunc("/fx/convert",s.auth(s.fxConvert))
-	m.HandleFunc("/loans/schedule",s.auth(s.loanSchedule));m.HandleFunc("/loans/disburse",s.auth(s.loanDisburse));m.HandleFunc("/loans/repay",s.auth(s.loanRepay))
+	m.HandleFunc("/loans/schedule",s.auth(s.loanSchedule));m.HandleFunc("/loans/disburse",s.auth(s.loanDisburse));m.HandleFunc("/loans/accrue-interest",s.auth(s.loanAccrueInterest));m.HandleFunc("/loans/repay",s.auth(s.loanRepay))
 	m.HandleFunc("/recon",s.auth(s.recon));m.HandleFunc("/trial",s.auth(s.trial));m.HandleFunc("/admin/stats",s.auth(s.stats));m.HandleFunc("/admin/snapshot",s.auth(s.snapshot))
 	m.HandleFunc("/transactions/",s.auth(s.reverse))
 	m.HandleFunc("/admin/audit",s.auth(s.auditLog))
@@ -197,7 +199,83 @@ func(s *Server) fxRates(w http.ResponseWriter,r *http.Request){if r.Method=="POS
 func(s *Server) fxConvert(w http.ResponseWriter,r *http.Request){var in struct{From string `json:"from_account_id"`;To string `json:"to_account_id"`;Amount int64 `json:"amount_minor"`};if r.Method!="POST"{fail(w,405,"method not allowed");return};if e:=decode(r,&in);e!=nil{fail(w,400,"invalid JSON");return};s.store.mu.Lock();defer s.store.mu.Unlock();if old,ok:=s.store.idempotency[r.Header.Get("Idempotency-Key")];ok{jsonOut(w,200,old);return};a,ok:=s.store.accounts[in.From];if !ok{fail(w,404,"source account not found");return};b,ok:=s.store.accounts[in.To];if !ok{fail(w,404,"destination account not found");return};rate,ok:=s.store.fx[a.Currency+":"+b.Currency];if !ok{fail(w,422,"FX rate not found");return};if a.Kind!="liability"||b.Kind!="liability"||s.store.balance(a.ID)<in.Amount||in.Amount<=0{fail(w,422,"invalid FX accounts or insufficient balance");return};product:=new(big.Int).Mul(big.NewInt(in.Amount),big.NewInt(rate));product.Add(product,big.NewInt(500000000));product.Quo(product,big.NewInt(1000000000));if !product.IsInt64(){fail(w,422,"converted amount exceeds supported range");return};out:=product.Int64();if out<=0{fail(w,422,"converted amount rounds to zero");return};key:=r.Header.Get("Idempotency-Key");if key==""{fail(w,400,"Idempotency-Key header is required");return};if old,ok:=s.store.idempotency[key];ok{jsonOut(w,200,old);return};t:=Transaction{ID:id("txn"),Type:"fx_conversion",Reference:id("ref"),Description:"FX conversion "+a.Currency+" to "+b.Currency,Currency:a.Currency,Amount:in.Amount,Entries:[]Entry{{AccountID:a.ID,Currency:a.Currency,Debit:in.Amount},{AccountID:"system:fx:"+a.Currency,Currency:a.Currency,Credit:in.Amount},{AccountID:"system:fx:"+b.Currency,Currency:b.Currency,Debit:out},{AccountID:b.ID,Currency:b.Currency,Credit:out}},CreatedAt:time.Now().UTC()};if e:=s.store.append(Event{Kind:"transaction",Tx:&t,IdempotencyKey:key});e!=nil{fail(w,500,"could not persist conversion");return};jsonOut(w,201,map[string]any{"transaction":t,"converted_amount_minor":out,"rate_scaled_1e9":rate})}
 func(s *Server) loanSchedule(w http.ResponseWriter,r *http.Request){var in struct{Principal int64 `json:"principal_minor"`;AnnualRateBPS int64 `json:"annual_rate_bps"`;Months int `json:"months"`};if r.Method!="POST"{fail(w,405,"method not allowed");return};if e:=decode(r,&in);e!=nil{fail(w,400,"invalid JSON");return};if in.Principal<=0||in.Months<1||in.Months>600||in.AnnualRateBPS<0||in.AnnualRateBPS>100000{fail(w,400,"invalid principal, rate or term");return};rate:=float64(in.AnnualRateBPS)/10000/12;payment:=float64(in.Principal)/float64(in.Months);if rate>0{payment=float64(in.Principal)*rate/(1-math.Pow(1+rate,-float64(in.Months)))};remaining:=float64(in.Principal);rows:=make([]map[string]int64,0,in.Months);for i:=1;i<=in.Months;i++{interest:=int64(math.Round(remaining*rate));principal:=int64(math.Round(payment))-interest;if i==in.Months||principal>int64(math.Round(remaining)){principal=int64(math.Round(remaining))};rows=append(rows,map[string]int64{"period":int64(i),"principal_minor":principal,"interest_minor":interest,"payment_minor":principal+interest});remaining-=float64(principal)};jsonOut(w,200,map[string]any{"schedule":rows,"monthly_payment_minor":int64(math.Round(payment))})}
 func(s *Server) loanDisburse(w http.ResponseWriter,r *http.Request){var in struct{AccountID string `json:"account_id"`;Principal int64 `json:"principal_minor"`;AnnualRateBPS int64 `json:"annual_rate_bps"`;Months int `json:"months"`};if r.Method!="POST"{fail(w,405,"method not allowed");return};if e:=decode(r,&in);e!=nil{fail(w,400,"invalid JSON");return};s.store.mu.Lock();defer s.store.mu.Unlock();if old,ok:=s.store.idempotency[r.Header.Get("Idempotency-Key")];ok{jsonOut(w,200,old);return};a,ok:=s.store.accounts[in.AccountID];if !ok{fail(w,404,"account not found");return};if a.Kind!="liability"||in.Principal<=0||in.Months<1||in.Months>600||in.AnnualRateBPS<0{fail(w,422,"invalid loan details or destination wallet");return};l:=Loan{ID:id("loan"),AccountID:a.ID,Principal:in.Principal,AnnualRateBPS:in.AnnualRateBPS,Months:in.Months,Outstanding:in.Principal,Status:"active",CreatedAt:time.Now().UTC()};key:=r.Header.Get("Idempotency-Key");if key==""{fail(w,400,"Idempotency-Key header is required");return};t:=Transaction{ID:id("txn"),Type:"loan_disbursement",Reference:l.ID,Description:"Loan disbursement",Currency:a.Currency,Amount:in.Principal,Entries:[]Entry{{AccountID:"system:loans:"+a.Currency,Currency:a.Currency,Debit:in.Principal},{AccountID:a.ID,Currency:a.Currency,Credit:in.Principal}},CreatedAt:time.Now().UTC()};if _,ok:=s.store.idempotency[key];ok{jsonOut(w,200,s.store.idempotency[key]);return};if e:=s.store.append(Event{Kind:"loan_disbursement",Tx:&t,Loan:&l,IdempotencyKey:key});e!=nil{fail(w,500,"could not persist loan disbursement");return};jsonOut(w,201,l)}
-func(s *Server) loanRepay(w http.ResponseWriter,r *http.Request){var in struct{LoanID string `json:"loan_id"`;Amount int64 `json:"amount_minor"`};if r.Method!="POST"{fail(w,405,"method not allowed");return};if e:=decode(r,&in);e!=nil{fail(w,400,"invalid JSON");return};s.store.mu.Lock();defer s.store.mu.Unlock();if old,ok:=s.store.idempotency[r.Header.Get("Idempotency-Key")];ok{jsonOut(w,200,old);return};l,ok:=s.store.loans[in.LoanID];if !ok{fail(w,404,"loan not found");return};if in.Amount<=0||in.Amount>l.Outstanding{fail(w,422,"repayment must be positive and not exceed outstanding principal");return};a:=s.store.accounts[l.AccountID];key:=r.Header.Get("Idempotency-Key");if key==""{fail(w,400,"Idempotency-Key header is required");return};t:=Transaction{ID:id("txn"),Type:"loan_repayment",Reference:l.ID,Description:"Loan repayment",Currency:a.Currency,Amount:in.Amount,Entries:[]Entry{{AccountID:l.AccountID,Currency:a.Currency,Debit:in.Amount},{AccountID:"system:loans:"+a.Currency,Currency:a.Currency,Credit:in.Amount}},CreatedAt:time.Now().UTC()};if old,ok:=s.store.idempotency[key];ok{jsonOut(w,200,old);return};l.Outstanding-=in.Amount;if l.Outstanding==0{l.Status="repaid"};if e:=s.store.append(Event{Kind:"loan_repayment",Tx:&t,Loan:&l,IdempotencyKey:key});e!=nil{fail(w,500,"could not persist loan repayment");return};jsonOut(w,201,map[string]any{"loan":l,"transaction":t})}
+func (s *Server) loanAccrueInterest(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost { fail(w, http.StatusMethodNotAllowed, "method not allowed"); return }
+	var in struct { LoanID string `json:"loan_id"`; Period string `json:"period"` }
+	if err := decode(r, &in); err != nil { fail(w, http.StatusBadRequest, "invalid JSON"); return }
+	period, err := time.Parse("2006-01", in.Period)
+	if err != nil || period.Format("2006-01") != in.Period { fail(w, http.StatusBadRequest, "period must use YYYY-MM format"); return }
+	key := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
+	if key == "" { fail(w, http.StatusBadRequest, "Idempotency-Key header is required"); return }
+	s.store.mu.Lock()
+	defer s.store.mu.Unlock()
+	if old, ok := s.store.idempotency[key]; ok { jsonOut(w, http.StatusOK, old); return }
+	loan, ok := s.store.loans[in.LoanID]
+	if !ok { fail(w, http.StatusNotFound, "loan not found"); return }
+	if loan.Status != "active" { fail(w, http.StatusConflict, "only active loans can accrue interest"); return }
+	if loan.LastAccrualPeriod != "" {
+		last, _ := time.Parse("2006-01", loan.LastAccrualPeriod)
+		if !period.After(last) { fail(w, http.StatusConflict, "interest period must be later than the last accrued period"); return }
+		if period.Year() != last.AddDate(0, 1, 0).Year() || period.Month() != last.AddDate(0, 1, 0).Month() {
+			fail(w, http.StatusConflict, "interest periods must be accrued in monthly sequence"); return
+		}
+	}
+	interest, err := calculateMonthlyInterest(loan.Outstanding, loan.AnnualRateBPS)
+	if err != nil { fail(w, http.StatusUnprocessableEntity, err.Error()); return }
+	if interest <= 0 { fail(w, http.StatusUnprocessableEntity, "calculated interest is below one minor currency unit"); return }
+	account := s.store.accounts[loan.AccountID]
+	loan.InterestOutstanding += interest
+	loan.LastAccrualPeriod = in.Period
+	tx := Transaction{ID:id("txn"), Type:"loan_interest_accrual", Reference:loan.ID, Description:"Loan interest accrual "+in.Period, Currency:account.Currency, Amount:interest,
+		Entries:[]Entry{{AccountID:"system:loan_interest_receivable:"+account.Currency, Currency:account.Currency, Debit:interest}, {AccountID:"system:interest_income:"+account.Currency, Currency:account.Currency, Credit:interest}}, CreatedAt:time.Now().UTC()}
+	if err := s.store.append(Event{Kind:"loan_interest_accrual", Tx:&tx, Loan:&loan, IdempotencyKey:key}); err != nil { fail(w, http.StatusInternalServerError, "could not persist interest accrual"); return }
+	jsonOut(w, http.StatusCreated, map[string]any{"loan":loan, "transaction":tx})
+}
+
+func calculateMonthlyInterest(principal, annualRateBPS int64) (int64, error) {
+	if principal < 0 || annualRateBPS < 0 { return 0, errors.New("principal and annual rate must not be negative") }
+	n := new(big.Int).Mul(big.NewInt(principal), big.NewInt(annualRateBPS))
+	n.Add(n, big.NewInt(60000))
+	n.Quo(n, big.NewInt(120000))
+	if !n.IsInt64() { return 0, errors.New("calculated interest exceeds supported range") }
+	return n.Int64(), nil
+}
+
+func allocateLoanRepayment(amount, principalOutstanding, interestOutstanding int64) (interestPaid, principalPaid int64, err error) {
+	if amount <= 0 || principalOutstanding < 0 || interestOutstanding < 0 || amount > principalOutstanding+interestOutstanding {
+		return 0, 0, errors.New("repayment must be positive and not exceed total outstanding loan balance")
+	}
+	interestPaid = amount
+	if interestPaid > interestOutstanding { interestPaid = interestOutstanding }
+	principalPaid = amount - interestPaid
+	return interestPaid, principalPaid, nil
+}
+
+func (s *Server) loanRepay(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost { fail(w, http.StatusMethodNotAllowed, "method not allowed"); return }
+	var in struct { LoanID string `json:"loan_id"`; Amount int64 `json:"amount_minor"` }
+	if err := decode(r, &in); err != nil { fail(w, http.StatusBadRequest, "invalid JSON"); return }
+	key := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
+	if key == "" { fail(w, http.StatusBadRequest, "Idempotency-Key header is required"); return }
+	s.store.mu.Lock()
+	defer s.store.mu.Unlock()
+	if old, ok := s.store.idempotency[key]; ok { jsonOut(w, http.StatusOK, old); return }
+	loan, ok := s.store.loans[in.LoanID]
+	if !ok { fail(w, http.StatusNotFound, "loan not found"); return }
+	if loan.Status != "active" { fail(w, http.StatusConflict, "loan is not active"); return }
+	interestPaid, principalPaid, err := allocateLoanRepayment(in.Amount, loan.Outstanding, loan.InterestOutstanding)
+	if err != nil { fail(w, http.StatusUnprocessableEntity, err.Error()); return }
+	account := s.store.accounts[loan.AccountID]
+	entries := []Entry{{AccountID:loan.AccountID, Currency:account.Currency, Debit:in.Amount}}
+	if interestPaid > 0 { entries = append(entries, Entry{AccountID:"system:loan_interest_receivable:"+account.Currency, Currency:account.Currency, Credit:interestPaid}) }
+	if principalPaid > 0 { entries = append(entries, Entry{AccountID:"system:loans:"+account.Currency, Currency:account.Currency, Credit:principalPaid}) }
+	loan.InterestOutstanding -= interestPaid
+	loan.Outstanding -= principalPaid
+	if loan.Outstanding == 0 && loan.InterestOutstanding == 0 { loan.Status = "repaid" }
+	tx := Transaction{ID:id("txn"), Type:"loan_repayment", Reference:loan.ID, Description:"Loan repayment (interest first)", Currency:account.Currency, Amount:in.Amount, Entries:entries, CreatedAt:time.Now().UTC()}
+	if err := s.store.append(Event{Kind:"loan_repayment", Tx:&tx, Loan:&loan, IdempotencyKey:key}); err != nil { fail(w, http.StatusInternalServerError, "could not persist loan repayment"); return }
+	jsonOut(w, http.StatusCreated, map[string]any{"loan":loan, "transaction":tx, "interest_paid_minor":interestPaid, "principal_paid_minor":principalPaid})
+}
 func(s *Server) recon(w http.ResponseWriter,r *http.Request){if r.Method!="POST"{fail(w,405,"method not allowed");return};var in struct{Transactions []struct{Reference string `json:"reference"`;Amount int64 `json:"amount_minor"`;Currency string `json:"currency"`} `json:"transactions"`};if e:=decode(r,&in);e!=nil{fail(w,400,"invalid JSON");return};s.store.mu.RLock();defer s.store.mu.RUnlock();matched:=[]string{};unmatched:=[]any{};seen:=map[string]bool{};for _,x:=range in.Transactions{found:=false;for _,t:=range s.store.transactions{if t.Reference==x.Reference&&t.Amount==x.Amount&&t.Currency==x.Currency{found=true;matched=append(matched,x.Reference);break}};if !found||seen[x.Reference]{unmatched=append(unmatched,x)};seen[x.Reference]=true};jsonOut(w,200,map[string]any{"matched":matched,"unmatched":unmatched,"statement_count":len(in.Transactions)})}
 func(s *Server) anomalies(w http.ResponseWriter,r *http.Request,accountID string){
  if accountID==""{fail(w,404,"account not found");return}
