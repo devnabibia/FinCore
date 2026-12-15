@@ -400,8 +400,13 @@ func (s *Server) persistWebhookEvent(tx Transaction) {
 	s.webhookMu.Lock(); defer s.webhookMu.Unlock()
 	eventID:="event_"+tx.ID
 	s.store.mu.RLock()
-	for _,rec:=range s.controlRecordsLocked() { if rec.Type=="webhook_event" && rec.ID==eventID { s.store.mu.RUnlock(); return } }
+	hasRegistration:=false
+	for _,rec:=range s.controlRecordsLocked() {
+		if rec.Type=="webhook_registration" { hasRegistration=true }
+		if rec.Type=="webhook_event" && rec.ID==eventID { s.store.mu.RUnlock(); return }
+	}
 	s.store.mu.RUnlock()
+	if !hasRegistration { return }
 	payload,err:=json.Marshal(map[string]any{"id":eventID,"type":"transaction.posted","created_at":time.Now().UTC(),"data":tx})
 	if err!=nil { return }
 	if err=s.appendControl(ControlRecord{Type:"webhook_event",ID:eventID,Operation:"transaction.posted",Payload:payload,Status:"pending"}); err!=nil { log.Printf("webhook outbox persistence failed: %v",err) }
@@ -447,11 +452,12 @@ func (s *Server) webhookAction(w http.ResponseWriter,r *http.Request) {
 	s.store.mu.RUnlock()
 	var cfg webhookConfig
 	found:=false
+	var registeredAt time.Time
 	events:=make([]ControlRecord,0)
 	delivered:=map[string]bool{}
 	for _,rec:=range records {
-		if rec.Type=="webhook_registration" && rec.ID==hookID { found=json.Unmarshal(rec.Payload,&cfg)==nil }
-		if rec.Type=="webhook_event" { events=append(events,rec) }
+		if rec.Type=="webhook_registration" && rec.ID==hookID { found=json.Unmarshal(rec.Payload,&cfg)==nil; registeredAt=rec.CreatedAt }
+		if rec.Type=="webhook_event" && !rec.CreatedAt.Before(registeredAt) { events=append(events,rec) }
 		if rec.Type=="webhook_delivery" && rec.Status=="delivered" && rec.Details!=nil && rec.Details["webhook_id"]==hookID {
 			if eventID,ok:=rec.Details["event_id"].(string); ok { delivered[eventID]=true }
 		}
