@@ -492,7 +492,11 @@ func (s *Server) webhookAction(w http.ResponseWriter,r *http.Request) {
 		if sendErr!=nil { details["error"]=sendErr.Error() }
 		if err:=s.appendControl(ControlRecord{Type:"webhook_delivery",ID:id("delivery"),Actor:actorFingerprint(r,s.insecure),Status:status,Details:details}); err!=nil { log.Printf("webhook delivery record failed: %v",err) }
 	}
-	jsonOut(w,200,map[string]any{"webhook_id":hookID,"delivered":sent,"failed":failed,"processed":sent+failed,"remaining":len(events)-len(delivered)-sent-failed})
+	remaining:=0
+	for _,event:=range events { if !delivered[event.ID] { remaining++ } }
+	remaining-=sent+failed
+	if remaining<0 { remaining=0 }
+	jsonOut(w,200,map[string]any{"webhook_id":hookID,"delivered":sent,"failed":failed,"processed":sent+failed,"remaining":remaining})
 }
 
 func (s *Server) runWebhookDispatcher(ctx context.Context, interval time.Duration) {
