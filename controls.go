@@ -422,6 +422,7 @@ func (s *Server) webhookAction(w http.ResponseWriter,r *http.Request) {
 	if !strings.HasSuffix(path,"/deliver") { fail(w,404,"webhook action not found"); return }
 	hookID:=strings.TrimSuffix(path,"/deliver")
 	if hookID=="" || strings.Contains(hookID,"/") { fail(w,404,"webhook not found"); return }
+	s.webhookMu.Lock(); defer s.webhookMu.Unlock()
 	s.store.mu.RLock()
 	records:=s.controlRecordsLocked()
 	s.store.mu.RUnlock()
@@ -439,7 +440,6 @@ func (s *Server) webhookAction(w http.ResponseWriter,r *http.Request) {
 	if !found { fail(w,404,"webhook not found"); return }
 	u,err:=validateWebhookURL(cfg.URL); if err!=nil { fail(w,422,"webhook destination is no longer considered safe"); return }
 	secret,err:=decryptWebhookSecret(cfg.SecretEncrypted); if err!=nil { fail(w,503,"webhook encryption key is missing or invalid"); return }
-	s.webhookMu.Lock(); defer s.webhookMu.Unlock()
 	sent,failed:=0,0
 	for _,event:=range events {
 		if delivered[event.ID] { continue }
