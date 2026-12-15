@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -92,6 +93,8 @@ func TestWebhookOutboxDeduplicatesAndRejectsUnsafeURLs(t *testing.T) {
 	if count!=1 { t.Fatalf("outbox event count=%d want 1",count) }
 	if _,err:=validateWebhookURL("http://example.com/hook"); err==nil { t.Fatal("expected non-HTTPS webhook to be rejected") }
 	if _,err:=validateWebhookURL("https://127.0.0.1/hook"); err==nil { t.Fatal("expected loopback webhook to be rejected") }
+	if isPublicWebhookIP(net.ParseIP("100.64.0.1")) { t.Fatal("expected carrier-grade NAT address to be rejected") }
+	if isPublicWebhookIP(net.ParseIP("192.0.2.1")) { t.Fatal("expected documentation address to be rejected") }
 }
 
 func TestWebhookSecretEncryptionRequiresAndUsesConfiguredKey(t *testing.T) {
