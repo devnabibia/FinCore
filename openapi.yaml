@@ -84,6 +84,62 @@ paths:
       responses:
         '200': { description: Paginated transaction history }
         '400': { description: Invalid pagination }
+  /transactions/{id}/reverse:
+    post:
+      summary: Reverse a posted transaction using a compensating double-entry transaction
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '201': { description: Reversal posted }
+        '404': { description: Transaction not found }
+        '409': { description: Already reversed }
+        '422': { description: Reversal would create a negative customer balance }
+  /admin/audit:
+    get:
+      summary: List recent write-attempt audit events
+      responses:
+        '200': { description: Audit events with hashed API-key fingerprints }
+  /admin/limits:
+    get:
+      summary: Read configured global transaction limits
+      responses:
+        '200': { description: Active transaction and daily volume limits }
+  /approvals:
+    get:
+      summary: List maker-checker approval requests and decisions
+      responses:
+        '200': { description: Approval queue }
+    post:
+      summary: Submit a withdrawal or transfer for second-person approval
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [operation, payload]
+              properties:
+                operation: { type: string, enum: [withdraw, transfer] }
+                payload: { type: object }
+      responses:
+        '201': { description: Pending approval created }
+        '403': { description: Requires authenticated API keys }
+  /approvals/{id}/approve:
+    post:
+      summary: Approve and execute a pending operation using a different API key
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: Operation approved and executed }
+        '403': { description: Maker and checker must be different API keys }
+        '409': { description: Approval already decided }
   /accounts/{id}/anomalies:
     get:
       summary: Detect unusual account transaction amounts using median absolute deviation
