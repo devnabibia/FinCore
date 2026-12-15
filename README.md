@@ -1,36 +1,65 @@
 # FinCore
-One double-entry engine powering payments, banking, lending, FX, reconciliation and financial intelligence.
 
-| Module | Role |
-|---|---|
-| `ledger` | atomic, idempotent, balanced postings; write-ahead JSON-lines journal with crash recovery; per-currency balancing |
-| `platform` | accounts, deposits, withdrawals, fee-bearing transfers, FX conversion |
-| `fx` | exact integer rate math (1e9 scale), derived inverse rates |
-| `lending` | amortization, disbursement, repayment |
-| `recon` | ledger vs statement matching |
-| `intel` | MAD outlier detection |
-| `engine` | single-writer thread with group commit: many writes, one fsync; replies only after durable |
-| `api` | axum HTTP API; every call runs through the engine |
+**FinCore is an API-first financial core engine**: a durable double-entry ledger for wallets, payments, lending, foreign exchange and reconciliation. It is not a payment gateway. PayFlow and other products can integrate through its authenticated REST API.
 
-Run:
+## Technology
+
+- Go 1.22+, standard library only
+- Append-only JSON Lines journal with `fsync` before acknowledging writes
+- Integer minor-unit amounts (never floating-point money)
+- Double-entry postings, currency isolation and idempotency keys
+- Docker and Render Blueprint included
+
+## Run locally
+
+```bash
+go test ./...
+FINCORE_API_KEYS="replace-with-a-long-secret-key" FINCORE_ADDR=0.0.0.0:8080 FINCORE_JOURNAL=./data/fincore.journal go run .
 ```
-FINCORE_API_KEYS="<admin-key>,<read-key>:ro" \
-FINCORE_JOURNAL=fincore.journal FINCORE_ADDR=0.0.0.0:8080 FINCORE_SNAPSHOT_SECS=300 \
-cargo run --release
+
+Keys must be at least 16 characters. Add `:ro` to a key to make it read-only. The service refuses to start without keys unless `FINCORE_INSECURE=1` is explicitly set for local development. `/health` is public. Persist the journal directory; losing it loses the ledger.
+
+## API
+
+All write requests require `Idempotency-Key`. Send `Authorization: Bearer <key>` except for `/health`.
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET, POST | `/accounts` | List or create accounts |
+| GET | `/accounts/{id}` | Account and balance |
+| POST | `/deposit` | Credit a wallet |
+| POST | `/withdraw` | Debit a wallet |
+| POST | `/transfer` | Same-currency wallet transfer |
+| GET, POST | `/fx/rates` | Read or set scaled FX rates |
+| POST | `/fx/convert` | Convert between wallet currencies |
+| POST | `/loans/schedule` | Calculate amortization schedule |
+| POST | `/loans/disburse` | Disburse a loan to a wallet |
+| POST | `/loans/repay` | Repay outstanding principal |
+| POST | `/recon` | Match statement lines to ledger transactions |
+| GET | `/trial` | Verify debit/credit totals per currency |
+| GET | `/admin/stats` | Runtime and ledger counts |
+| GET, POST | `/admin/snapshot` | Snapshot endpoint (journal remains source of truth) |
+| GET | `/health` | Liveness check |
+
+### Money representation
+
+All monetary values are integer minor units. For example, KES 125.50 is `12550` with currency `KES`. FX rates use a 1e9 scale: `1.0` is `1000000000`. The FX conversion endpoint rounds to the nearest minor unit.
+
+### Example
+
+```bash
+curl -X POST http://localhost:8080/accounts \
+  -H 'Authorization: Bearer replace-with-a-long-secret-key' \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"Customer wallet","currency":"KES","kind":"liability"}'
 ```
-Clients send `Authorization: Bearer <key>`. Keys must be 16+ chars; `:ro` keys may only GET.
-The server refuses to start without keys unless `FINCORE_INSECURE=1`. `/health` is open.
-Snapshots (`<journal>.snap`, atomic write) run every `FINCORE_SNAPSHOT_SECS` (0 disables) or via `POST /admin/snapshot`;
-restart loads the snapshot and replays only the journal tail. The journal itself is never truncated (audit trail).
-Test: `cargo test` · Demo: `cargo run --example demo` · Bench: `cargo run --release --example bench`
 
-Group commit: the writer thread applies everything queued, issues one fsync, then releases the replies, so nothing is
-acknowledged before it is durable. If that fsync ever fails the process aborts and recovers from the journal rather than
-running with memory ahead of disk. `GET /admin/stats` shows jobs vs fsync batches.
+Use the returned account `id` in deposit, withdrawal and transfer requests. Create separate accounts for each currency.
 
-Endpoints: `POST /accounts /deposit /withdraw /transfer /fx/rates /fx/convert /loans/{schedule,disburse,repay} /recon`,
-`POST /admin/snapshot`, `GET /accounts/:id /accounts/:id/anomalies?threshold= /trial /health`.
-Every write takes an idempotency `key`.
+## Durability and limitations
 
-Notes: Cargo.lock pins tokio/hyper-util for rustc 1.75; unpin on a newer toolchain.
-FX rates are journaled and survive restarts. Loans/interest are USD-only. FX assumes 2-decimal currencies.
+Each journal event is appended and synced before the in-memory state is advanced. Startup replays the journal. Keep the journal on persistent storage (Render disk or a durable volume). This first Go release is a single-process ledger: run one instance against one journal. It does not yet provide multi-node consensus, regulated bank connectivity, card processing, M-Pesa integration, customer identity/KYC, or production compliance certification. Do not use it to hold customer funds until independent security, accounting, disaster-recovery and regulatory reviews are complete.
+
+## License
+
+All rights reserved. Developed by Nabibia Systems.
