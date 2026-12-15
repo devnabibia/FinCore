@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: fincore-api
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    disk:
+      name: fincore-data
+      mountPath: /data
+      sizeGB: 1
+    envVars:
+      - key: FINCORE_ADDR
+        value: 0.0.0.0:8080
+      - key: FINCORE_JOURNAL
+        value: /data/fincore.journal
+      - key: FINCORE_API_KEYS
+        sync: false
