@@ -1,0 +1,247 @@
+openapi: 3.1.0
+info:
+  title: FinCore API
+  version: 1.0.0
+  description: API-first double-entry financial core engine. Amounts are integer minor units.
+servers:
+  - url: http://localhost:8080
+security:
+  - bearerAuth: []
+paths:
+  /health:
+    get:
+      security: []
+      summary: Liveness check
+      responses:
+        '200': { description: Healthy }
+  /accounts:
+    get:
+      summary: List accounts and balances
+      responses:
+        '200': { description: Account list }
+    post:
+      summary: Create an account
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, currency]
+              properties:
+                name: { type: string }
+                currency: { type: string, minLength: 3, maxLength: 3 }
+                kind: { type: string, enum: [asset, liability, revenue, expense, equity], default: liability }
+      responses:
+        '201': { description: Account created }
+  /accounts/{id}:
+    get:
+      summary: Get account and balance
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: Account }
+        '404': { description: Not found }
+  /accounts/{id}/anomalies:
+    get:
+      summary: Detect unusual account transaction amounts using median absolute deviation
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+        - in: query
+          name: threshold
+          schema: { type: number, default: 2.5 }
+      responses:
+        '200': { description: Anomaly report }
+  /deposit:
+    post:
+      summary: Deposit into a wallet liability account
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WalletMovement'
+      responses:
+        '201': { description: Posted transaction }
+  /withdraw:
+    post:
+      summary: Withdraw from a wallet
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WalletMovement'
+      responses:
+        '201': { description: Posted transaction }
+  /transfer:
+    post:
+      summary: Transfer between same-currency wallets
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [from_account_id, to_account_id, amount_minor]
+              properties:
+                from_account_id: { type: string }
+                to_account_id: { type: string }
+                amount_minor: { type: integer, format: int64, minimum: 1 }
+                description: { type: string }
+      responses:
+        '201': { description: Posted transaction }
+  /fx/rates:
+    get:
+      summary: List FX rates
+      responses:
+        '200': { description: Rate list }
+    post:
+      summary: Set a fixed-point FX rate
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [base, quote, rate_scaled_1e9]
+              properties:
+                base: { type: string }
+                quote: { type: string }
+                rate_scaled_1e9: { type: integer, format: int64 }
+      responses:
+        '201': { description: Rate stored durably }
+  /fx/convert:
+    post:
+      summary: Convert between wallet currencies
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [from_account_id, to_account_id, amount_minor]
+              properties:
+                from_account_id: { type: string }
+                to_account_id: { type: string }
+                amount_minor: { type: integer, format: int64, minimum: 1 }
+      responses:
+        '201': { description: Conversion posted }
+  /loans/schedule:
+    post:
+      summary: Calculate an amortization schedule
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [principal_minor, annual_rate_bps, months]
+              properties:
+                principal_minor: { type: integer, format: int64 }
+                annual_rate_bps: { type: integer, minimum: 0 }
+                months: { type: integer, minimum: 1, maximum: 600 }
+      responses:
+        '200': { description: Repayment schedule }
+  /loans/disburse:
+    post:
+      summary: Disburse a principal-only loan to a wallet
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [account_id, principal_minor, annual_rate_bps, months]
+              properties:
+                account_id: { type: string }
+                principal_minor: { type: integer, format: int64 }
+                annual_rate_bps: { type: integer }
+                months: { type: integer }
+      responses:
+        '201': { description: Loan created and disbursed }
+  /loans/repay:
+    post:
+      summary: Repay outstanding loan principal
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [loan_id, amount_minor]
+              properties:
+                loan_id: { type: string }
+                amount_minor: { type: integer, format: int64 }
+      responses:
+        '201': { description: Repayment posted }
+  /recon:
+    post:
+      summary: Match bank statement rows against ledger references
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                transactions:
+                  type: array
+                  items:
+                    type: object
+                    required: [reference, amount_minor, currency]
+                    properties:
+                      reference: { type: string }
+                      amount_minor: { type: integer, format: int64 }
+                      currency: { type: string }
+      responses:
+        '200': { description: Reconciliation result }
+  /trial:
+    get:
+      summary: Trial balance by currency
+      responses:
+        '200': { description: Debit and credit totals }
+  /admin/stats:
+    get:
+      summary: Ledger and runtime counters
+      responses:
+        '200': { description: Runtime statistics }
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: API key
+  parameters:
+    IdempotencyKey:
+      in: header
+      name: Idempotency-Key
+      required: true
+      schema: { type: string, minLength: 1 }
+  schemas:
+    WalletMovement:
+      type: object
+      required: [account_id, amount_minor]
+      properties:
+        account_id: { type: string }
+        amount_minor: { type: integer, format: int64, minimum: 1 }
+        description: { type: string }
