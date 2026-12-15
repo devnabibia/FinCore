@@ -119,7 +119,7 @@ func TestDailyVolumeLimitRejectsAdditionalLedgerVolume(t *testing.T) {
 	if err:=s.store.append(Event{Kind:"account",Account:&a}); err!=nil { t.Fatal(err) }
 	if _,err:=s.store.post("daily-fund","deposit","fund","KES",100,[]Entry{{AccountID:"system:cash:KES",Currency:"KES",Debit:100},{AccountID:a.ID,Currency:"KES",Credit:100}}); err!=nil { t.Fatal(err) }
 	h:=s.controlMiddleware(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){ w.WriteHeader(204) }))
-	req:=httptest.NewRequest("POST","/withdraw",strings.NewReader(`{"amount_minor":60}`))
+	req:=httptest.NewRequest("POST","/withdraw",strings.NewReader(`{"account_id":"wallet_daily","amount_minor":60}`))
 	rr:=httptest.NewRecorder(); h.ServeHTTP(rr,req)
 	if rr.Code!=429 { t.Fatalf("daily volume limit status=%d",rr.Code) }
 }
