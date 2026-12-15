@@ -205,7 +205,7 @@ func main(){
 	addr:=env("FINCORE_ADDR",":8080");journal:=env("FINCORE_JOURNAL","fincore.journal");raw:=env("FINCORE_API_KEYS","");insecure:=env("FINCORE_INSECURE","0")=="1";keys:=map[string]bool{}
 	for _,part:=range strings.Split(raw,","){part=strings.TrimSpace(part);if part==""{continue};ro:=strings.HasSuffix(part,":ro");key:=strings.TrimSuffix(part,":ro");if len(key)<16{log.Fatal("FINCORE_API_KEYS entries must be at least 16 characters")};keys[key]=ro}
 	if len(keys)==0&&!insecure{log.Fatal("set FINCORE_API_KEYS (16+ characters; append :ro for read-only) or explicitly set FINCORE_INSECURE=1")}
-	var st *Store;var err error;if dsn:=os.Getenv("DATABASE_URL");dsn!=""{st,err=openPostgresStore(dsn)}else{st,err=openStore(journal)};if err!=nil{log.Fatal(err)};defer st.close()
+	var st *Store;var err error;dsn:=os.Getenv("DATABASE_URL");if dsn==""&&os.Getenv("FINCORE_REQUIRE_DATABASE")=="1"{log.Fatal("DATABASE_URL is required when FINCORE_REQUIRE_DATABASE=1")};if dsn!=""{st,err=openPostgresStore(dsn)}else{st,err=openStore(journal)};if err!=nil{log.Fatal(err)};defer st.close()
 	srv:=&http.Server{Addr:addr,Handler:(&Server{store:st,keys:keys,insecure:insecure}).handler(),ReadHeaderTimeout:5*time.Second,ReadTimeout:15*time.Second,WriteTimeout:30*time.Second,IdleTimeout:60*time.Second}
 	backend:="JSONL journal";if st.db!=nil{backend="PostgreSQL"};log.Printf("FinCore listening on %s; backend=%s; auth=%t",addr,backend,!insecure)
 	log.Fatal(srv.ListenAndServe())
