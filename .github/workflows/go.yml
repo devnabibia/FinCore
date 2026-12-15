@@ -15,6 +15,7 @@ jobs:
         with:
           go-version: '1.23'
           cache: false
+      - run: go mod tidy
       - run: gofmt -w *.go
       - run: go test ./...
       - run: go vet ./...
