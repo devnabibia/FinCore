@@ -92,7 +92,7 @@ func openStore(path string) (*Store,error) {
 	_,err=f.Seek(0,io.SeekEnd);return s,err
 }
 func(s *Store) apply(e Event){switch e.Kind{case "account":if e.Account!=nil{s.accounts[e.Account.ID]=*e.Account};case "transaction":if e.Tx!=nil{s.transactions=append(s.transactions,*e.Tx);if e.IdempotencyKey!=""{s.idempotency[e.IdempotencyKey]=*e.Tx}};case "loan_disbursement":if e.Tx!=nil{s.transactions=append(s.transactions,*e.Tx);if e.IdempotencyKey!=""{s.idempotency[e.IdempotencyKey]=*e.Tx}};if e.Loan!=nil{s.loans[e.Loan.ID]=*e.Loan};case "loan_interest_accrual","loan_repayment":if e.Tx!=nil{s.transactions=append(s.transactions,*e.Tx);if e.IdempotencyKey!=""{s.idempotency[e.IdempotencyKey]=*e.Tx}};if e.Loan!=nil{s.loans[e.Loan.ID]=*e.Loan};case "loan_disbursement_reversal","loan_repayment_reversal","loan_interest_accrual_reversal":if e.Tx!=nil{s.transactions=append(s.transactions,*e.Tx);if e.IdempotencyKey!=""{s.idempotency[e.IdempotencyKey]=*e.Tx}};if e.Loan!=nil{s.loans[e.Loan.ID]=*e.Loan};case "loan":if e.Loan!=nil{s.loans[e.Loan.ID]=*e.Loan};case "fx":if e.FXBase!=""&&e.FXQuote!=""{s.fx[e.FXBase+":"+e.FXQuote]=e.FXRate};case "extension":if len(e.Extra)>0{s.extensions=append(s.extensions,append(json.RawMessage(nil),e.Extra...))}}}
-func(s *Store) append(e Event)error{b,err:=json.Marshal(e);if err!=nil{return err};if s.db!=nil{if _,err=s.db.Exec("INSERT INTO fincore_events (payload) VALUES ($1::jsonb)",string(b));err!=nil{return err};s.apply(e);return nil};if s.file==nil{return errors.New("no persistence backend configured")};if _,err=s.file.Write(append(b,10));err!=nil{return err};if err=s.file.Sync();err!=nil{return err};s.apply(e);return nil}
+func(s *Store) append(e Event)error{b,err:=json.Marshal(e);if err!=nil{return err};if s.db!=nil{if _,err=s.db.Exec("INSERT INTO fincore.fincore_events (payload) VALUES ($1::jsonb)",string(b));err!=nil{return err};s.apply(e);return nil};if s.file==nil{return errors.New("no persistence backend configured")};if _,err=s.file.Write(append(b,10));err!=nil{return err};if err=s.file.Sync();err!=nil{return err};s.apply(e);return nil}
 func(s *Store) close()error{if s.lockConn!=nil{_,_ = s.lockConn.ExecContext(context.Background(),"SELECT pg_advisory_unlock(714202612)") ;_ = s.lockConn.Close()};if s.db!=nil{return s.db.Close()};if s.file!=nil{return s.file.Close()};return nil}
 func id(prefix string)string{return fmt.Sprintf("%s_%d",prefix,time.Now().UnixNano())}
 func validCurrency(c string)bool{return len(c)==3&&c==strings.ToUpper(c)}
@@ -112,15 +112,15 @@ func openPostgresStore(dsn string)(*Store,error){
  db.SetMaxOpenConns(5);db.SetMaxIdleConns(2);db.SetConnMaxLifetime(30*time.Minute)
  ctx,cancel:=context.WithTimeout(context.Background(),15*time.Second);defer cancel()
  if err=db.PingContext(ctx);err!=nil{db.Close();return nil,fmt.Errorf("postgres connection: %w",err)}
- if _,err=db.ExecContext(ctx,`CREATE TABLE IF NOT EXISTS fincore_events (sequence BIGSERIAL PRIMARY KEY, payload JSONB NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`);err!=nil{db.Close();return nil,fmt.Errorf("postgres schema: %w",err)}
- if _,err=db.ExecContext(ctx,`ALTER TABLE fincore_events ENABLE ROW LEVEL SECURITY`);err!=nil{db.Close();return nil,fmt.Errorf("postgres RLS: %w",err)}
- if _,err=db.ExecContext(ctx,`REVOKE ALL ON TABLE fincore_events FROM PUBLIC`);err!=nil{db.Close();return nil,fmt.Errorf("postgres table grants: %w",err)}
- if _,err=db.ExecContext(ctx,`DO $ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='anon') THEN EXECUTE 'REVOKE ALL ON TABLE fincore_events FROM anon'; END IF; IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='authenticated') THEN EXECUTE 'REVOKE ALL ON TABLE fincore_events FROM authenticated'; END IF; END $`);err!=nil{db.Close();return nil,fmt.Errorf("postgres API role grants: %w",err)}
+ if _,err=db.ExecContext(ctx,`CREATE SCHEMA IF NOT EXISTS fincore; CREATE TABLE IF NOT EXISTS fincore.fincore_events (sequence BIGSERIAL PRIMARY KEY, payload JSONB NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`);err!=nil{db.Close();return nil,fmt.Errorf("postgres schema: %w",err)}
+ if _,err=db.ExecContext(ctx,`ALTER TABLE fincore.fincore_events ENABLE ROW LEVEL SECURITY`);err!=nil{db.Close();return nil,fmt.Errorf("postgres RLS: %w",err)}
+ if _,err=db.ExecContext(ctx,`REVOKE ALL ON SCHEMA fincore FROM PUBLIC; REVOKE ALL ON TABLE fincore.fincore_events FROM PUBLIC`);err!=nil{db.Close();return nil,fmt.Errorf("postgres table grants: %w",err)}
+ if _,err=db.ExecContext(ctx,`DO $ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='anon') THEN EXECUTE 'REVOKE ALL ON SCHEMA fincore FROM anon'; EXECUTE 'REVOKE ALL ON TABLE fincore.fincore_events FROM anon'; END IF; IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='authenticated') THEN EXECUTE 'REVOKE ALL ON SCHEMA fincore FROM authenticated'; EXECUTE 'REVOKE ALL ON TABLE fincore.fincore_events FROM authenticated'; END IF; END $`);err!=nil{db.Close();return nil,fmt.Errorf("postgres API role grants: %w",err)}
  conn,err:=db.Conn(ctx);if err!=nil{db.Close();return nil,err}
  var locked bool
  if err=conn.QueryRowContext(ctx,"SELECT pg_try_advisory_lock(714202612)").Scan(&locked);err!=nil||!locked{conn.Close();db.Close();if err!=nil{return nil,err};return nil,errors.New("another FinCore instance already holds the PostgreSQL ledger lock")}
  s:=&Store{db:db,lockConn:conn,accounts:map[string]Account{},loans:map[string]Loan{},idempotency:map[string]Transaction{},fx:map[string]int64{},started:time.Now()}
- rows,err:=db.QueryContext(ctx,"SELECT payload FROM fincore_events ORDER BY sequence")
+ rows,err:=db.QueryContext(ctx,"SELECT payload FROM fincore.fincore_events ORDER BY sequence")
  if err!=nil{s.close();return nil,err}
  defer rows.Close()
  for rows.Next(){var raw []byte;var e Event;if err=rows.Scan(&raw);err!=nil{s.close();return nil,err};if err=json.Unmarshal(raw,&e);err!=nil{s.close();return nil,fmt.Errorf("postgres event recovery: %w",err)};s.apply(e)}
