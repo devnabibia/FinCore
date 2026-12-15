@@ -1,0 +1,64 @@
+package main
+
+import (
+	"encoding/json"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func controlTestServer(t *testing.T, insecure bool) (*Server, func()) {
+	t.Helper()
+	st,err:=openStore(filepath.Join(t.TempDir(),"control.journal")); if err!=nil { t.Fatal(err) }
+	s:=&Server{store:st,insecure:insecure,keys:map[string]bool{"maker-test-api-key":false,"checker-test-api-key":false}}
+	return s,func(){ _=st.close() }
+}
+
+func TestTransactionReversalIsCompensatingAndSingleUse(t *testing.T) {
+	s,closeFn:=controlTestServer(t,true); defer closeFn()
+	a:=Account{ID:"wallet_rev",Name:"Wallet",Currency:"KES",Kind:"liability",NormalSide:"credit"}
+	if err:=s.store.append(Event{Kind:"account",Account:&a}); err!=nil { t.Fatal(err) }
+	if _,err:=s.store.post("rev-deposit","deposit","fund","KES",1000,[]Entry{{AccountID:"system:cash:KES",Currency:"KES",Debit:1000},{AccountID:a.ID,Currency:"KES",Credit:1000}}); err!=nil { t.Fatal(err) }
+	original:=s.store.transactions[0]
+	req:=httptest.NewRequest("POST","/transactions/"+original.ID+"/reverse",nil); req.Header.Set("Idempotency-Key","reverse-1")
+	rr:=httptest.NewRecorder(); s.reverse(rr,req)
+	if rr.Code!=201 { t.Fatalf("reversal status %d: %s",rr.Code,rr.Body.String()) }
+	if got:=s.store.balance(a.ID); got!=0 { t.Fatalf("balance after reversal=%d",got) }
+	req=httptest.NewRequest("POST","/transactions/"+original.ID+"/reverse",nil); req.Header.Set("Idempotency-Key","reverse-2")
+	rr=httptest.NewRecorder(); s.reverse(rr,req)
+	if rr.Code!=409 { t.Fatalf("second reversal status=%d",rr.Code) }
+}
+
+func TestMakerCheckerRequiresDifferentKeysAndExecutesOnce(t *testing.T) {
+	s,closeFn:=controlTestServer(t,false); defer closeFn()
+	a:=Account{ID:"wallet_approval",Name:"Wallet",Currency:"KES",Kind:"liability",NormalSide:"credit"}
+	if err:=s.store.append(Event{Kind:"account",Account:&a}); err!=nil { t.Fatal(err) }
+	if _,err:=s.store.post("approval-fund","deposit","fund","KES",1000,[]Entry{{AccountID:"system:cash:KES",Currency:"KES",Debit:1000},{AccountID:a.ID,Currency:"KES",Credit:1000}}); err!=nil { t.Fatal(err) }
+	payload,_:=json.Marshal(map[string]any{"account_id":a.ID,"amount_minor":250})
+	req:=httptest.NewRequest("POST","/approvals",strings.NewReader(`{"operation":"withdraw","payload":`+string(payload)+`}`)); req.Header.Set("Authorization","Bearer maker-test-api-key")
+	rr:=httptest.NewRecorder(); s.approvals(rr,req)
+	if rr.Code!=201 { t.Fatalf("request status=%d %s",rr.Code,rr.Body.String()) }
+	var approval ControlRecord
+	if err:=json.Unmarshal(rr.Body.Bytes(),&approval); err!=nil { t.Fatal(err) }
+	same:=httptest.NewRequest("POST","/approvals/"+approval.ID+"/approve",nil); same.Header.Set("Authorization","Bearer maker-test-api-key")
+	rr=httptest.NewRecorder(); s.approvalAction(rr,same)
+	if rr.Code!=403 { t.Fatalf("same-key approval status=%d",rr.Code) }
+	checker:=httptest.NewRequest("POST","/approvals/"+approval.ID+"/approve",nil); checker.Header.Set("Authorization","Bearer checker-test-api-key")
+	rr=httptest.NewRecorder(); s.approvalAction(rr,checker)
+	if rr.Code!=200 { t.Fatalf("checker status=%d %s",rr.Code,rr.Body.String()) }
+	if got:=s.store.balance(a.ID); got!=750 { t.Fatalf("wallet balance=%d",got) }
+}
+
+func TestTransactionLimitsAndAuditTrail(t *testing.T) {
+	t.Setenv("FINCORE_MAX_TRANSACTION_MINOR","100")
+	t.Setenv("FINCORE_MAX_DAILY_MINOR","0")
+	s,closeFn:=controlTestServer(t,true); defer closeFn()
+	h:=s.controlMiddleware(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){ w.WriteHeader(204) }))
+	req:=httptest.NewRequest("POST","/withdraw",strings.NewReader(`{"amount_minor":101}`))
+	rr:=httptest.NewRecorder(); h.ServeHTTP(rr,req)
+	if rr.Code!=422 { t.Fatalf("limit status=%d",rr.Code) }
+	s.store.mu.RLock(); records:=s.controlRecordsLocked(); s.store.mu.RUnlock()
+	found:=false; for _,rec:=range records { if rec.Type=="audit" && rec.Status=="422" { found=true } }
+	if !found { t.Fatal("limit rejection was not written to audit trail") }
+}
