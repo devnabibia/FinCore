@@ -465,3 +465,25 @@ func (s *Server) webhookAction(w http.ResponseWriter,r *http.Request) {
 	}
 	jsonOut(w,200,map[string]any{"webhook_id":hookID,"delivered":sent,"failed":failed,"processed":sent+failed,"remaining":len(events)-len(delivered)-sent-failed})
 }
+
+func (s *Server) runWebhookDispatcher(ctx context.Context, interval time.Duration) {
+	if interval<=0 { interval=30*time.Second }
+	ticker:=time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done(): return
+		case <-ticker.C:
+			s.store.mu.RLock()
+			ids:=make([]string,0)
+			for _,rec:=range s.controlRecordsLocked() { if rec.Type=="webhook_registration" { ids=append(ids,rec.ID) } }
+			s.store.mu.RUnlock()
+			for _,hookID:=range ids {
+				req:=httptest.NewRequest("POST","/webhooks/"+hookID+"/deliver",nil)
+				rec:=httptest.NewRecorder()
+				s.webhookAction(rec,req)
+				if rec.Code!=http.StatusOK { log.Printf("webhook dispatcher for %s returned HTTP %d",hookID,rec.Code) }
+			}
+		}
+	}
+}
