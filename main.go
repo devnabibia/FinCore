@@ -65,6 +65,7 @@ type Event struct {
 	FXBase string `json:"fx_base,omitempty"`
 	FXQuote string `json:"fx_quote,omitempty"`
 	FXRate int64 `json:"fx_rate,omitempty"`
+	Extra json.RawMessage `json:"extra,omitempty"`
 }
 type Store struct {
 	mu sync.RWMutex
@@ -76,6 +77,7 @@ type Store struct {
 	loans map[string]Loan
 	idempotency map[string]Transaction
 	fx map[string]int64
+	extensions []json.RawMessage
 	started time.Time
 }
 func openStore(path string) (*Store,error) {
@@ -87,7 +89,7 @@ func openStore(path string) (*Store,error) {
 	if err=sc.Err();err!=nil{f.Close();return nil,err}
 	_,err=f.Seek(0,io.SeekEnd);return s,err
 }
-func(s *Store) apply(e Event){switch e.Kind{case "account":if e.Account!=nil{s.accounts[e.Account.ID]=*e.Account};case "transaction":if e.Tx!=nil{s.transactions=append(s.transactions,*e.Tx);if e.IdempotencyKey!=""{s.idempotency[e.IdempotencyKey]=*e.Tx}};case "loan_disbursement":if e.Tx!=nil{s.transactions=append(s.transactions,*e.Tx);if e.IdempotencyKey!=""{s.idempotency[e.IdempotencyKey]=*e.Tx}};if e.Loan!=nil{s.loans[e.Loan.ID]=*e.Loan};case "loan_repayment":if e.Tx!=nil{s.transactions=append(s.transactions,*e.Tx);if e.IdempotencyKey!=""{s.idempotency[e.IdempotencyKey]=*e.Tx}};if e.Loan!=nil{s.loans[e.Loan.ID]=*e.Loan};case "loan":if e.Loan!=nil{s.loans[e.Loan.ID]=*e.Loan};case "fx":if e.FXBase!=""&&e.FXQuote!=""{s.fx[e.FXBase+":"+e.FXQuote]=e.FXRate}}}
+func(s *Store) apply(e Event){switch e.Kind{case "account":if e.Account!=nil{s.accounts[e.Account.ID]=*e.Account};case "transaction":if e.Tx!=nil{s.transactions=append(s.transactions,*e.Tx);if e.IdempotencyKey!=""{s.idempotency[e.IdempotencyKey]=*e.Tx}};case "loan_disbursement":if e.Tx!=nil{s.transactions=append(s.transactions,*e.Tx);if e.IdempotencyKey!=""{s.idempotency[e.IdempotencyKey]=*e.Tx}};if e.Loan!=nil{s.loans[e.Loan.ID]=*e.Loan};case "loan_repayment":if e.Tx!=nil{s.transactions=append(s.transactions,*e.Tx);if e.IdempotencyKey!=""{s.idempotency[e.IdempotencyKey]=*e.Tx}};if e.Loan!=nil{s.loans[e.Loan.ID]=*e.Loan};case "loan":if e.Loan!=nil{s.loans[e.Loan.ID]=*e.Loan};case "fx":if e.FXBase!=""&&e.FXQuote!=""{s.fx[e.FXBase+":"+e.FXQuote]=e.FXRate};case "extension":if len(e.Extra)>0{s.extensions=append(s.extensions,append(json.RawMessage(nil),e.Extra...))}}}
 func(s *Store) append(e Event)error{b,err:=json.Marshal(e);if err!=nil{return err};if s.db!=nil{if _,err=s.db.Exec("INSERT INTO fincore_events (payload) VALUES ($1::jsonb)",string(b));err!=nil{return err};s.apply(e);return nil};if s.file==nil{return errors.New("no persistence backend configured")};if _,err=s.file.Write(append(b,10));err!=nil{return err};if err=s.file.Sync();err!=nil{return err};s.apply(e);return nil}
 func(s *Store) close()error{if s.lockConn!=nil{_,_ = s.lockConn.ExecContext(context.Background(),"SELECT pg_advisory_unlock(714202612)") ;_ = s.lockConn.Close()};if s.db!=nil{return s.db.Close()};if s.file!=nil{return s.file.Close()};return nil}
 func id(prefix string)string{return fmt.Sprintf("%s_%d",prefix,time.Now().UnixNano())}
@@ -121,7 +123,7 @@ func openPostgresStore(dsn string)(*Store,error){
  return s,nil
 }
 
-type Server struct{store *Store; keys map[string]bool; insecure bool}
+type Server struct{store *Store; keys map[string]bool; insecure bool; limitMu sync.Mutex}
 func jsonOut(w http.ResponseWriter,status int,v any){w.Header().Set("Content-Type","application/json");w.WriteHeader(status);_ = json.NewEncoder(w).Encode(v)}
 func fail(w http.ResponseWriter,status int,msg string){jsonOut(w,status,map[string]any{"error":msg})}
 func decode(r *http.Request,v any)error{d:=json.NewDecoder(http.MaxBytesReader(nil,r.Body,1<<20));d.DisallowUnknownFields();return d.Decode(v)}
@@ -135,7 +137,12 @@ func(s *Server) handler()http.Handler{
 	m.HandleFunc("/fx/rates",s.auth(s.fxRates));m.HandleFunc("/fx/convert",s.auth(s.fxConvert))
 	m.HandleFunc("/loans/schedule",s.auth(s.loanSchedule));m.HandleFunc("/loans/disburse",s.auth(s.loanDisburse));m.HandleFunc("/loans/repay",s.auth(s.loanRepay))
 	m.HandleFunc("/recon",s.auth(s.recon));m.HandleFunc("/trial",s.auth(s.trial));m.HandleFunc("/admin/stats",s.auth(s.stats));m.HandleFunc("/admin/snapshot",s.auth(s.snapshot))
-	return securityHeaders(m)
+	m.HandleFunc("/transactions/",s.auth(s.reverse))
+	m.HandleFunc("/admin/audit",s.auth(s.auditLog))
+	m.HandleFunc("/admin/limits",s.auth(s.limits))
+	m.HandleFunc("/approvals",s.auth(s.approvals))
+	m.HandleFunc("/approvals/",s.auth(s.approvalAction))
+	return securityHeaders(s.controlMiddleware(m))
 }
 func securityHeaders(next http.Handler)http.Handler{return http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){w.Header().Set("X-Content-Type-Options","nosniff");w.Header().Set("Cache-Control","no-store");w.Header().Set("Referrer-Policy","no-referrer");next.ServeHTTP(w,r)})}
 
