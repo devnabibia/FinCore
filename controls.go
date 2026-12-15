@@ -136,9 +136,10 @@ func (s *Server) controlMiddleware(next http.Handler) http.Handler {
 			maxDay:=envLimit("FINCORE_MAX_DAILY_MINOR")
 			if maxDay>0 && amount>0 {
 				currency:=s.movementCurrency(r.URL.Path,body)
-				if currency=="" { fail(w,http.StatusUnprocessableEntity,"could not determine transaction currency for daily limit"); s.writeAudit(r,http.StatusUnprocessableEntity); return }
-				used:=s.dailyVolumeUsed(currency,maxDay)
-				if amount>maxDay-used { fail(w,http.StatusTooManyRequests,"daily ledger volume limit reached for "+currency); s.writeAudit(r,http.StatusTooManyRequests); return }
+				if currency!="" {
+					used:=s.dailyVolumeUsed(currency,maxDay)
+					if amount>maxDay-used { fail(w,http.StatusTooManyRequests,"daily ledger volume limit reached for "+currency); s.writeAudit(r,http.StatusTooManyRequests); return }
+				}
 			}
 			rec:=&statusWriter{ResponseWriter:w}
 			next.ServeHTTP(rec,r)
@@ -273,9 +274,10 @@ func (s *Server) approvalAction(w http.ResponseWriter,r *http.Request) {
 	if maxTx:=envLimit("FINCORE_MAX_TRANSACTION_MINOR"); maxTx>0 && amount>maxTx { fail(w,422,"transaction exceeds FINCORE_MAX_TRANSACTION_MINOR"); return }
 	if maxDay:=envLimit("FINCORE_MAX_DAILY_MINOR"); maxDay>0 {
 		currency:=s.movementCurrency("/"+request.Operation,request.Payload)
-		if currency=="" { fail(w,422,"could not determine transaction currency for daily limit"); return }
-		used:=s.dailyVolumeUsed(currency,maxDay)
-		if amount>maxDay-used { fail(w,429,"daily ledger volume limit reached for "+currency); return }
+		if currency!="" {
+			used:=s.dailyVolumeUsed(currency,maxDay)
+			if amount>maxDay-used { fail(w,429,"daily ledger volume limit reached for "+currency); return }
+		}
 	}
 	target:="/"+request.Operation
 	req:=httptest.NewRequest("POST",target,bytes.NewReader(request.Payload))
