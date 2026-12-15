@@ -4,11 +4,11 @@
 
 ## Technology
 
-- Go 1.22+, standard library only
-- Append-only JSON Lines journal with `fsync` before acknowledging writes
+- Go 1.22+ with PostgreSQL driver (pgx)
+- PostgreSQL JSONB append-only event store in production; JSON Lines journal remains available for local development
 - Integer minor-unit amounts (never floating-point money)
 - Double-entry postings, currency isolation and idempotency keys
-- Docker and Render Blueprint included (the Render blueprint uses a paid persistent-disk service)
+- Docker and Render Blueprint included; PostgreSQL is configured through `DATABASE_URL`
 
 ## Run locally
 
@@ -17,7 +17,7 @@ go test ./...
 FINCORE_API_KEYS="replace-with-a-long-secret-key" FINCORE_ADDR=0.0.0.0:8080 FINCORE_JOURNAL=./data/fincore.journal go run .
 ```
 
-Keys must be at least 16 characters. Add `:ro` to a key to make it read-only. The service refuses to start without keys unless `FINCORE_INSECURE=1` is explicitly set for local development. `/health` is public. Persist the journal directory; losing it loses the ledger.
+Keys must be at least 16 characters. Add `:ro` to a key to make it read-only. The service refuses to start without keys unless `FINCORE_INSECURE=1` is explicitly set for local development. `/health` is public. When `DATABASE_URL` is set, FinCore automatically creates `fincore_events` and stores each committed event in PostgreSQL. Without it, the local JSONL journal is used. Back up the database and test restores regularly.
 
 ## API
 
