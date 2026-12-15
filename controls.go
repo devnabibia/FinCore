@@ -229,6 +229,11 @@ func (s *Server) approvalAction(w http.ResponseWriter,r *http.Request) {
 	if err:=json.Unmarshal(payload["amount_minor"],&amount); err!=nil || amount<=0 { fail(w,400,"stored approval amount is invalid"); return }
 	s.limitMu.Lock()
 	defer s.limitMu.Unlock()
+	s.store.mu.RLock()
+	for _,rec:=range s.controlRecordsLocked() {
+		if rec.Type=="approval_decision" && rec.ID==approvalID { s.store.mu.RUnlock(); fail(w,409,"approval has already been decided"); return }
+	}
+	s.store.mu.RUnlock()
 	if maxTx:=envLimit("FINCORE_MAX_TRANSACTION_MINOR"); maxTx>0 && amount>maxTx { fail(w,422,"transaction exceeds FINCORE_MAX_TRANSACTION_MINOR"); return }
 	if maxDay:=envLimit("FINCORE_MAX_DAILY_MINOR"); maxDay>0 {
 		s.store.mu.RLock()
@@ -318,6 +323,13 @@ func decryptWebhookSecret(encoded string) (string,error) {
  nonce,ciphertext:=sealed[:gcm.NonceSize()],sealed[gcm.NonceSize():]
  plain,err:=gcm.Open(nil,nonce,ciphertext,nil); if err!=nil { return "",err }
  return string(plain),nil
+}
+
+func isPublicWebhookIP(ip net.IP) bool {
+	if !isPublicWebhookIP(ip) { return false }
+	blocked:=[]string{"100.64.0.0/10","192.0.0.0/24","192.0.2.0/24","198.18.0.0/15","198.51.100.0/24","203.0.113.0/24","240.0.0.0/4","2001:db8::/32","2001:10::/28"}
+	for _,raw:=range blocked { _,network,err:=net.ParseCIDR(raw); if err==nil && network.Contains(ip) { return false } }
+	return true
 }
 
 func validateWebhookURL(raw string) (*url.URL,error) {
