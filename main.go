@@ -120,10 +120,7 @@ func openPostgresStore(dsn string)(*Store,error){
  if _,err=db.ExecContext(ctx,`ALTER TABLE fincore.fincore_events ENABLE ROW LEVEL SECURITY`);err!=nil{db.Close();return nil,fmt.Errorf("postgres RLS: %w",err)}
  if _,err=db.ExecContext(ctx,`REVOKE ALL ON SCHEMA fincore FROM PUBLIC; REVOKE ALL ON TABLE fincore.fincore_events FROM PUBLIC`);err!=nil{db.Close();return nil,fmt.Errorf("postgres table grants: %w",err)}
  if _,err=db.ExecContext(ctx,`DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='anon') THEN EXECUTE 'REVOKE ALL ON SCHEMA fincore FROM anon'; EXECUTE 'REVOKE ALL ON TABLE fincore.fincore_events FROM anon'; END IF; IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='authenticated') THEN EXECUTE 'REVOKE ALL ON SCHEMA fincore FROM authenticated'; EXECUTE 'REVOKE ALL ON TABLE fincore.fincore_events FROM authenticated'; END IF; END $$`);err!=nil{db.Close();return nil,fmt.Errorf("postgres API role grants: %w",err)}
- conn,err:=db.Conn(ctx);if err!=nil{db.Close();return nil,err}
- var locked bool
- if err=conn.QueryRowContext(ctx,"SELECT pg_try_advisory_lock(714202612)").Scan(&locked);err!=nil||!locked{conn.Close();db.Close();if err!=nil{return nil,err};return nil,errors.New("another FinCore instance already holds the PostgreSQL ledger lock")}
- s:=&Store{db:db,lockConn:conn,accounts:map[string]Account{},loans:map[string]Loan{},idempotency:map[string]Transaction{},fx:map[string]int64{},started:time.Now()}
+ s:=&Store{db:db,accounts:map[string]Account{},loans:map[string]Loan{},idempotency:map[string]Transaction{},fx:map[string]int64{},started:time.Now()}
  rows,err:=db.QueryContext(ctx,"SELECT payload FROM fincore.fincore_events ORDER BY sequence")
  if err!=nil{s.close();return nil,err}
  defer rows.Close()
