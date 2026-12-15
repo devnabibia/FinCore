@@ -133,7 +133,7 @@ func(s *Server) anomalies(w http.ResponseWriter,r *http.Request,accountID string
  s.store.mu.RLock();defer s.store.mu.RUnlock();if _,ok:=s.store.accounts[accountID];!ok{fail(w,404,"account not found");return}
  amounts:=[]float64{};txs:=[]Transaction{};for _,t:=range s.store.transactions{for _,e:=range t.Entries{if e.AccountID==accountID{amounts=append(amounts,float64(t.Amount));txs=append(txs,t);break}}}
  if len(amounts)<3{jsonOut(w,200,map[string]any{"account_id":accountID,"sample_size":len(amounts),"anomalies":[]any{}});return}
- sorted:=append([]float64(nil),amounts...);sort.Float64s(sorted);median:=median(sorted);dev:=make([]float64,len(amounts));for i,v:=range amounts{dev[i]=math.Abs(v-median)};sort.Float64s(dev);mad:=median(dev);out:=[]Transaction{};for i,v:=range amounts{score:=0.0;if mad==0{if v!=median{score=math.Inf(1)}}else{score=0.6745*math.Abs(v-median)/mad};if score>=threshold{out=append(out,txs[i])}}
+ sorted:=append([]float64(nil),amounts...);sort.Float64s(sorted);median:=median(sorted);dev:=make([]float64,len(amounts));for i,v:=range amounts{dev[i]=math.Abs(v-medValue)};sort.Float64s(dev);mad:=median(dev);out:=[]Transaction{};for i,v:=range amounts{score:=0.0;if mad==0{if v!=median{score=math.Inf(1)}}else{score=0.6745*math.Abs(v-median)/mad};if score>=threshold{out=append(out,txs[i])}}
  jsonOut(w,200,map[string]any{"account_id":accountID,"sample_size":len(amounts),"median_minor":median,"mad_minor":mad,"threshold":threshold,"anomalies":out})
 }
 func median(sorted []float64)float64{n:=len(sorted);if n==0{return 0};if n%2==1{return sorted[n/2]};return (sorted[n/2-1]+sorted[n/2])/2}
