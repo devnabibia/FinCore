@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
 	"fmt"
 	"crypto/sha256"
 	"crypto/hmac"
@@ -295,7 +297,28 @@ func (s *Server) settlementDetail(w http.ResponseWriter,r *http.Request) {
 	fail(w,404,"settlement not found")
 }
 
-type webhookConfig struct { URL string `json:"url"`; Secret string `json:"secret"` }
+type webhookConfig struct { URL string `json:"url"`; SecretEncrypted string `json:"secret_encrypted"` }
+
+func encryptWebhookSecret(secret string) (string,error) {
+ key,err:=base64.StdEncoding.DecodeString(strings.TrimSpace(os.Getenv("FINCORE_WEBHOOK_ENCRYPTION_KEY")))
+ if err!=nil || len(key)!=32 { return "",fmt.Errorf("FINCORE_WEBHOOK_ENCRYPTION_KEY must be base64-encoded 32-byte key material") }
+ block,err:=aes.NewCipher(key); if err!=nil { return "",err }
+ gcm,err:=cipher.NewGCM(block); if err!=nil { return "",err }
+ nonce:=make([]byte,gcm.NonceSize()); if _,err=rand.Read(nonce); err!=nil { return "",err }
+ sealed:=gcm.Seal(nonce,nonce,[]byte(secret),nil)
+ return base64.RawStdEncoding.EncodeToString(sealed),nil
+}
+func decryptWebhookSecret(encoded string) (string,error) {
+ key,err:=base64.StdEncoding.DecodeString(strings.TrimSpace(os.Getenv("FINCORE_WEBHOOK_ENCRYPTION_KEY")))
+ if err!=nil || len(key)!=32 { return "",fmt.Errorf("FINCORE_WEBHOOK_ENCRYPTION_KEY is missing or invalid") }
+ sealed,err:=base64.RawStdEncoding.DecodeString(encoded); if err!=nil { return "",err }
+ block,err:=aes.NewCipher(key); if err!=nil { return "",err }
+ gcm,err:=cipher.NewGCM(block); if err!=nil { return "",err }
+ if len(sealed)<gcm.NonceSize() { return "",fmt.Errorf("invalid encrypted webhook secret") }
+ nonce,ciphertext:=sealed[:gcm.NonceSize()],sealed[gcm.NonceSize():]
+ plain,err:=gcm.Open(nil,nonce,ciphertext,nil); if err!=nil { return "",err }
+ return string(plain),nil
+}
 
 func validateWebhookURL(raw string) (*url.URL,error) {
 	u,err:=url.ParseRequestURI(raw)
@@ -383,7 +406,9 @@ func (s *Server) webhooks(w http.ResponseWriter,r *http.Request) {
 		secretBytes:=make([]byte,32)
 		if _,err=rand.Read(secretBytes); err!=nil { fail(w,500,"could not generate webhook secret"); return }
 		secret:=base64.RawURLEncoding.EncodeToString(secretBytes)
-		payload,_:=json.Marshal(webhookConfig{URL:u.String(),Secret:secret})
+		encrypted,err:=encryptWebhookSecret(secret)
+		if err!=nil { fail(w,503,err.Error()); return }
+		payload,_:=json.Marshal(webhookConfig{URL:u.String(),SecretEncrypted:encrypted})
 		rec:=ControlRecord{Type:"webhook_registration",ID:id("hook"),Payload:payload,Status:"active"}
 		if err=s.appendControl(rec); err!=nil { fail(w,500,"could not persist webhook registration"); return }
 		jsonOut(w,201,map[string]any{"id":rec.ID,"url":u.String(),"secret":secret,"message":"Store this signing secret now; it will not be shown again."})
@@ -413,6 +438,8 @@ func (s *Server) webhookAction(w http.ResponseWriter,r *http.Request) {
 	}
 	if !found { fail(w,404,"webhook not found"); return }
 	u,err:=validateWebhookURL(cfg.URL); if err!=nil { fail(w,422,"webhook destination is no longer considered safe"); return }
+	secret,err:=decryptWebhookSecret(cfg.SecretEncrypted); if err!=nil { fail(w,503,"webhook encryption key is missing or invalid"); return }
+	s.webhookMu.Lock(); defer s.webhookMu.Unlock()
 	sent,failed:=0,0
 	for _,event:=range events {
 		if delivered[event.ID] { continue }
@@ -421,14 +448,14 @@ func (s *Server) webhookAction(w http.ResponseWriter,r *http.Request) {
 		ctx,cancel:=context.WithTimeout(r.Context(),10*time.Second)
 		req,reqErr:=http.NewRequestWithContext(ctx,"POST",u.String(),reqBody)
 		if reqErr!=nil { cancel(); failed++; continue }
-		mac:=hmac.New(sha256.New,[]byte(cfg.Secret)); _,_=mac.Write(event.Payload)
+		mac:=hmac.New(sha256.New,[]byte(secret)); _,_=mac.Write(event.Payload)
 		req.Header.Set("Content-Type","application/json")
 		req.Header.Set("X-FinCore-Event",event.Operation)
 		req.Header.Set("X-FinCore-Event-ID",event.ID)
 		req.Header.Set("X-FinCore-Signature","sha256="+hex.EncodeToString(mac.Sum(nil)))
 		resp,sendErr:=safeWebhookClient(u.Hostname()).Do(req)
 		httpStatus:=0
-		if sendErr==nil { httpStatus=resp.StatusCode; _,_=io.Copy(io.Discard,io.LimitReader(resp.Body,1024)); _=resp.Body.Close() }
+		if resp!=nil { if sendErr==nil { httpStatus=resp.StatusCode }; _,_=io.Copy(io.Discard,io.LimitReader(resp.Body,1024)); _=resp.Body.Close() }
 		cancel()
 		status:="failed"
 		if sendErr==nil && httpStatus>=200 && httpStatus<300 { status="delivered"; sent++ } else { failed++ }
