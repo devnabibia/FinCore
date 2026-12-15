@@ -494,7 +494,7 @@ func (s *Server) webhookAction(w http.ResponseWriter,r *http.Request) {
 	}
 	remaining:=0
 	for _,event:=range events { if !delivered[event.ID] { remaining++ } }
-	remaining-=sent+failed
+	remaining-=sent
 	if remaining<0 { remaining=0 }
 	jsonOut(w,200,map[string]any{"webhook_id":hookID,"delivered":sent,"failed":failed,"processed":sent+failed,"remaining":remaining})
 }
