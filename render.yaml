@@ -13,5 +13,7 @@ services:
         value: 0.0.0.0:8080
       - key: FINCORE_JOURNAL
         value: /data/fincore.journal
+      - key: DATABASE_URL
+        sync: false
       - key: FINCORE_API_KEYS
         sync: false
