@@ -326,7 +326,7 @@ func decryptWebhookSecret(encoded string) (string,error) {
 }
 
 func isPublicWebhookIP(ip net.IP) bool {
-	if !isPublicWebhookIP(ip) { return false }
+	if !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() { return false }
 	blocked:=[]string{"100.64.0.0/10","192.0.0.0/24","192.0.2.0/24","198.18.0.0/15","198.51.100.0/24","203.0.113.0/24","240.0.0.0/4","2001:db8::/32","2001:10::/28"}
 	for _,raw:=range blocked { _,network,err:=net.ParseCIDR(raw); if err==nil && network.Contains(ip) { return false } }
 	return true
@@ -342,7 +342,7 @@ func validateWebhookURL(raw string) (*url.URL,error) {
 	if err!=nil || len(ips)==0 { return nil,fmt.Errorf("webhook host could not be resolved") }
 	for _,entry:=range ips {
 		ip:=entry.IP
-		if !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() {
+		if !isPublicWebhookIP(ip) {
 			return nil,fmt.Errorf("webhook host must resolve only to public IP addresses")
 		}
 	}
@@ -359,7 +359,7 @@ func safeWebhookClient(host string) *http.Client {
 			ips,err:=net.DefaultResolver.LookupIPAddr(ctx,host); if err!=nil { return nil,err }
 			for _,entry:=range ips {
 				ip:=entry.IP
-				if !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() { return nil,fmt.Errorf("webhook host resolved to a non-public address") }
+				if !isPublicWebhookIP(ip) { return nil,fmt.Errorf("webhook host resolved to a non-public address") }
 			}
 			for _,entry:=range ips {
 				conn,err:=dialer.DialContext(ctx,network,net.JoinHostPort(entry.IP.String(),port))
