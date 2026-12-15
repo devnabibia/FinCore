@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -80,8 +81,7 @@ func openStore(path string) (*Store,error) {
 	_,err=f.Seek(0,io.SeekEnd);return s,err
 }
 func(s *Store) apply(e Event){switch e.Kind{case "account":if e.Account!=nil{s.accounts[e.Account.ID]=*e.Account};case "transaction":if e.Tx!=nil{s.transactions=append(s.transactions,*e.Tx);if e.IdempotencyKey!=""{s.idempotency[e.IdempotencyKey]=*e.Tx}};case "loan":if e.Loan!=nil{s.loans[e.Loan.ID]=*e.Loan};case "fx":if e.FXBase!=""&&e.FXQuote!=""{s.fx[e.FXBase+":"+e.FXQuote]=e.FXRate}}}
-func(s *Store) append(e Event)error{b,err:=json.Marshal(e);if err!=nil{return err};if _,err=s.file.Write(append(b,'
-'));err!=nil{return err};if err=s.file.Sync();err!=nil{return err};s.apply(e);return nil}
+func(s *Store) append(e Event)error{b,err:=json.Marshal(e);if err!=nil{return err};if _,err=s.file.Write(append(b,10));err!=nil{return err};if err=s.file.Sync();err!=nil{return err};s.apply(e);return nil}
 func id(prefix string)string{return fmt.Sprintf("%s_%d",prefix,time.Now().UnixNano())}
 func validCurrency(c string)bool{return len(c)==3&&c==strings.ToUpper(c)}
 func(s *Store) balance(accountID string)int64{a,ok:=s.accounts[accountID];if !ok{return 0};var n int64;for _,t:=range s.transactions{for _,e:=range t.Entries{if e.AccountID==accountID{if a.NormalSide=="credit"{n+=e.Credit-e.Debit}else{n+=e.Debit-e.Credit}}}};return n}
