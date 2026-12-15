@@ -110,3 +110,16 @@ func TestWebhookSecretEncryptionRequiresAndUsesConfiguredKey(t *testing.T) {
  t.Setenv("FINCORE_WEBHOOK_ENCRYPTION_KEY","")
  if _,err:=encryptWebhookSecret("another-secret"); err==nil { t.Fatal("expected missing encryption key to be rejected") }
 }
+
+func TestDailyVolumeLimitRejectsAdditionalLedgerVolume(t *testing.T) {
+	t.Setenv("FINCORE_MAX_TRANSACTION_MINOR","0")
+	t.Setenv("FINCORE_MAX_DAILY_MINOR","150")
+	s,closeFn:=controlTestServer(t,true); defer closeFn()
+	a:=Account{ID:"wallet_daily",Name:"Wallet",Currency:"KES",Kind:"liability",NormalSide:"credit",CreatedAt:time.Now().UTC()}
+	if err:=s.store.append(Event{Kind:"account",Account:&a}); err!=nil { t.Fatal(err) }
+	if _,err:=s.store.post("daily-fund","deposit","fund","KES",100,[]Entry{{AccountID:"system:cash:KES",Currency:"KES",Debit:100},{AccountID:a.ID,Currency:"KES",Credit:100}}); err!=nil { t.Fatal(err) }
+	h:=s.controlMiddleware(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){ w.WriteHeader(204) }))
+	req:=httptest.NewRequest("POST","/withdraw",strings.NewReader(`{"amount_minor":60}`))
+	rr:=httptest.NewRecorder(); h.ServeHTTP(rr,req)
+	if rr.Code!=429 { t.Fatalf("daily volume limit status=%d",rr.Code) }
+}
