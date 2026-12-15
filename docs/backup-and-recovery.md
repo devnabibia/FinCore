@@ -12,6 +12,8 @@ pg_dump --format=custom --no-owner --no-acl "$DATABASE_URL" --file="fincore-$(da
 
 Encrypt the dump before moving it to a separate storage account. Retain multiple daily and weekly recovery points according to your operational and regulatory requirements. Never commit dumps or credentials to Git.
 
+Back up `FINCORE_API_KEYS` and `FINCORE_WEBHOOK_ENCRYPTION_KEY` separately in a secrets manager. The webhook encryption key must remain available and unchanged to decrypt existing webhook registrations after recovery.
+
 ## Verify a backup
 
 Restore to a separate, isolated PostgreSQL database:
@@ -34,7 +36,8 @@ Then start a separate FinCore process pointed at the restored database with a ne
 2. Restore the latest verified backup to the recovery database.
 3. Verify balances, transaction history, trial balance and reconciliation reports.
 4. Point the FinCore service to the recovered database.
-5. Start exactly one writer and verify `GET /health` and `GET /admin/stats`.
-6. Reconcile transactions created after the backup using external statements before reopening money movement.
+5. Restore the same API keys and webhook encryption key from your secrets manager.
+6. Start exactly one writer and verify `GET /health` and `GET /admin/stats`.
+7. Reconcile transactions created after the backup using external statements before reopening money movement.
 
 The application does not currently automate scheduled backups or point-in-time recovery configuration. Enable managed PostgreSQL backups/PITR at the database provider and test the process above on a schedule. The advisory lock is session-scoped; use a direct or session-pooled PostgreSQL connection, not transaction pooling.
