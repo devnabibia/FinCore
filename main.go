@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	_ "github.com/jackc/pgx/v5/stdlib"
 )
 
 type Account struct {
@@ -65,6 +68,8 @@ type Event struct {
 type Store struct {
 	mu sync.RWMutex
 	file *os.File
+	db *sql.DB
+	lockConn *sql.Conn
 	accounts map[string]Account
 	transactions []Transaction
 	loans map[string]Loan
@@ -82,7 +87,8 @@ func openStore(path string) (*Store,error) {
 	_,err=f.Seek(0,io.SeekEnd);return s,err
 }
 func(s *Store) apply(e Event){switch e.Kind{case "account":if e.Account!=nil{s.accounts[e.Account.ID]=*e.Account};case "transaction":if e.Tx!=nil{s.transactions=append(s.transactions,*e.Tx);if e.IdempotencyKey!=""{s.idempotency[e.IdempotencyKey]=*e.Tx}};case "loan_disbursement":if e.Tx!=nil{s.transactions=append(s.transactions,*e.Tx);if e.IdempotencyKey!=""{s.idempotency[e.IdempotencyKey]=*e.Tx}};if e.Loan!=nil{s.loans[e.Loan.ID]=*e.Loan};case "loan_repayment":if e.Tx!=nil{s.transactions=append(s.transactions,*e.Tx);if e.IdempotencyKey!=""{s.idempotency[e.IdempotencyKey]=*e.Tx}};if e.Loan!=nil{s.loans[e.Loan.ID]=*e.Loan};case "loan":if e.Loan!=nil{s.loans[e.Loan.ID]=*e.Loan};case "fx":if e.FXBase!=""&&e.FXQuote!=""{s.fx[e.FXBase+":"+e.FXQuote]=e.FXRate}}}
-func(s *Store) append(e Event)error{b,err:=json.Marshal(e);if err!=nil{return err};if _,err=s.file.Write(append(b,10));err!=nil{return err};if err=s.file.Sync();err!=nil{return err};s.apply(e);return nil}
+func(s *Store) append(e Event)error{b,err:=json.Marshal(e);if err!=nil{return err};if s.db!=nil{if _,err=s.db.Exec("INSERT INTO fincore_events (payload) VALUES ($1::jsonb)",string(b));err!=nil{return err};s.apply(e);return nil};if s.file==nil{return errors.New("no persistence backend configured")};if _,err=s.file.Write(append(b,10));err!=nil{return err};if err=s.file.Sync();err!=nil{return err};s.apply(e);return nil}
+func(s *Store) close()error{if s.lockConn!=nil{_,_ = s.lockConn.ExecContext(context.Background(),"SELECT pg_advisory_unlock(714202612)") ;_ = s.lockConn.Close()};if s.db!=nil{return s.db.Close()};if s.file!=nil{return s.file.Close()};return nil}
 func id(prefix string)string{return fmt.Sprintf("%s_%d",prefix,time.Now().UnixNano())}
 func validCurrency(c string)bool{return len(c)==3&&c==strings.ToUpper(c)}
 func(s *Store) balance(accountID string)int64{a,ok:=s.accounts[accountID];if !ok{return 0};var n int64;for _,t:=range s.transactions{for _,e:=range t.Entries{if e.AccountID==accountID{if a.NormalSide=="credit"{n+=e.Credit-e.Debit}else{n+=e.Debit-e.Credit}}}};return n}
@@ -95,6 +101,25 @@ func(s *Store) post(key,typ,desc,currency string,amount int64,entries []Entry)(T
 	t:=Transaction{ID:id("txn"),Type:typ,Reference:id("ref"),Description:desc,Currency:currency,Amount:amount,Entries:entries,CreatedAt:time.Now().UTC()}
 	if err:=s.append(Event{Kind:"transaction",Tx:&t,IdempotencyKey:key});err!=nil{return Transaction{},err};return t,nil
 }
+
+func openPostgresStore(dsn string)(*Store,error){
+ db,err:=sql.Open("pgx",dsn);if err!=nil{return nil,err}
+ db.SetMaxOpenConns(5);db.SetMaxIdleConns(2);db.SetConnMaxLifetime(30*time.Minute)
+ ctx,cancel:=context.WithTimeout(context.Background(),15*time.Second);defer cancel()
+ if err=db.PingContext(ctx);err!=nil{db.Close();return nil,fmt.Errorf("postgres connection: %w",err)}
+ if _,err=db.ExecContext(ctx,`CREATE TABLE IF NOT EXISTS fincore_events (sequence BIGSERIAL PRIMARY KEY, payload JSONB NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`);err!=nil{db.Close();return nil,fmt.Errorf("postgres schema: %w",err)}
+ conn,err:=db.Conn(ctx);if err!=nil{db.Close();return nil,err}
+ var locked bool
+ if err=conn.QueryRowContext(ctx,"SELECT pg_try_advisory_lock(714202612)").Scan(&locked);err!=nil||!locked{conn.Close();db.Close();if err!=nil{return nil,err};return nil,errors.New("another FinCore instance already holds the PostgreSQL ledger lock")}
+ s:=&Store{db:db,lockConn:conn,accounts:map[string]Account{},loans:map[string]Loan{},idempotency:map[string]Transaction{},fx:map[string]int64{},started:time.Now()}
+ rows,err:=db.QueryContext(ctx,"SELECT payload FROM fincore_events ORDER BY sequence")
+ if err!=nil{s.close();return nil,err}
+ defer rows.Close()
+ for rows.Next(){var raw []byte;var e Event;if err=rows.Scan(&raw);err!=nil{s.close();return nil,err};if err=json.Unmarshal(raw,&e);err!=nil{s.close();return nil,fmt.Errorf("postgres event recovery: %w",err)};s.apply(e)}
+ if err=rows.Err();err!=nil{s.close();return nil,err}
+ return s,nil
+}
+
 type Server struct{store *Store; keys map[string]bool; insecure bool}
 func jsonOut(w http.ResponseWriter,status int,v any){w.Header().Set("Content-Type","application/json");w.WriteHeader(status);_ = json.NewEncoder(w).Encode(v)}
 func fail(w http.ResponseWriter,status int,msg string){jsonOut(w,status,map[string]any{"error":msg})}
@@ -173,15 +198,15 @@ func(s *Server) anomalies(w http.ResponseWriter,r *http.Request,accountID string
 }
 func median(sorted []float64)float64{n:=len(sorted);if n==0{return 0};if n%2==1{return sorted[n/2]};return (sorted[n/2-1]+sorted[n/2])/2}
 func(s *Server) trial(w http.ResponseWriter,r *http.Request){if r.Method!="GET"{fail(w,405,"method not allowed");return};s.store.mu.RLock();defer s.store.mu.RUnlock();rows:=[]map[string]any{};totD,totC:=map[string]int64{},map[string]int64{};for _,t:=range s.store.transactions{for _,e:=range t.Entries{totD[e.Currency]+=e.Debit;totC[e.Currency]+=e.Credit}};for c,d:=range totD{rows=append(rows,map[string]any{"currency":c,"debits_minor":d,"credits_minor":totC[c],"balanced":d==totC[c]})};jsonOut(w,200,map[string]any{"currencies":rows})}
-func(s *Server) stats(w http.ResponseWriter,r *http.Request){if r.Method!="GET"{fail(w,405,"method not allowed");return};s.store.mu.RLock();defer s.store.mu.RUnlock();jsonOut(w,200,map[string]any{"accounts":len(s.store.accounts),"transactions":len(s.store.transactions),"loans":len(s.store.loans),"uptime_seconds":int64(time.Since(s.store.started).Seconds()),"journal":"append-only JSONL","persistence":"fsync per committed event"})}
+func(s *Server) stats(w http.ResponseWriter,r *http.Request){if r.Method!="GET"{fail(w,405,"method not allowed");return};s.store.mu.RLock();defer s.store.mu.RUnlock();jsonOut(w,200,map[string]any{"accounts":len(s.store.accounts),"transactions":len(s.store.transactions),"loans":len(s.store.loans),"uptime_seconds":int64(time.Since(s.store.started).Seconds()),"journal":"append-only event store","persistence":map[bool]string{true:"PostgreSQL JSONB event log",false:"fsync JSONL journal"}[s.store.db!=nil]})}
 func(s *Server) snapshot(w http.ResponseWriter,r *http.Request){if r.Method!="POST"{fail(w,405,"method not allowed");return};jsonOut(w,200,map[string]any{"status":"not_required","message":"The append-only journal is the source of truth; snapshots are intentionally disabled in this build."})}
 func main(){
 	addr:=env("FINCORE_ADDR",":8080");journal:=env("FINCORE_JOURNAL","fincore.journal");raw:=env("FINCORE_API_KEYS","");insecure:=env("FINCORE_INSECURE","0")=="1";keys:=map[string]bool{}
 	for _,part:=range strings.Split(raw,","){part=strings.TrimSpace(part);if part==""{continue};ro:=strings.HasSuffix(part,":ro");key:=strings.TrimSuffix(part,":ro");if len(key)<16{log.Fatal("FINCORE_API_KEYS entries must be at least 16 characters")};keys[key]=ro}
 	if len(keys)==0&&!insecure{log.Fatal("set FINCORE_API_KEYS (16+ characters; append :ro for read-only) or explicitly set FINCORE_INSECURE=1")}
-	st,err:=openStore(journal);if err!=nil{log.Fatal(err)};defer st.file.Close()
+	var st *Store;var err error;if dsn:=os.Getenv("DATABASE_URL");dsn!=""{st,err=openPostgresStore(dsn)}else{st,err=openStore(journal)};if err!=nil{log.Fatal(err)};defer st.close()
 	srv:=&http.Server{Addr:addr,Handler:(&Server{store:st,keys:keys,insecure:insecure}).handler(),ReadHeaderTimeout:5*time.Second,ReadTimeout:15*time.Second,WriteTimeout:30*time.Second,IdleTimeout:60*time.Second}
-	log.Printf("FinCore listening on %s; journal=%s; auth=%t",addr,journal,!insecure)
+	backend:="JSONL journal";if st.db!=nil{backend="PostgreSQL"};log.Printf("FinCore listening on %s; backend=%s; auth=%t",addr,backend,!insecure)
 	log.Fatal(srv.ListenAndServe())
 }
 func env(k,d string)string{if v:=os.Getenv(k);v!=""{return v};return d}
