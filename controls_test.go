@@ -63,3 +63,15 @@ func TestTransactionLimitsAndAuditTrail(t *testing.T) {
 	found:=false; for _,rec:=range records { if rec.Type=="audit" && rec.Status=="422" { found=true } }
 	if !found { t.Fatal("limit rejection was not written to audit trail") }
 }
+
+func TestSettlementReportIsPersistedAndMatched(t *testing.T) {
+	s,closeFn:=controlTestServer(t,true); defer closeFn()
+	a:=Account{ID:"wallet_settle",Name:"Wallet",Currency:"KES",Kind:"liability",NormalSide:"credit"}
+	if err:=s.store.append(Event{Kind:"account",Account:&a}); err!=nil { t.Fatal(err) }
+	tx,err:=s.store.post("settle-tx","deposit","statement match","KES",500,[]Entry{{AccountID:"system:cash:KES",Currency:"KES",Debit:500},{AccountID:a.ID,Currency:"KES",Credit:500}})
+	if err!=nil { t.Fatal(err) }
+	body:=`{"lines":[{"reference":"`+tx.Reference+`","amount_minor":500,"currency":"KES"},{"reference":"missing","amount_minor":100,"currency":"KES"}]}`
+	req:=httptest.NewRequest("POST","/settlements",strings.NewReader(body))
+	rr:=httptest.NewRecorder(); s.settlements(rr,req)
+	if rr.Code!=201 || !strings.Contains(rr.Body.String(),"\"matched_count\":1") || !strings.Contains(rr.Body.String(),"\"unmatched_count\":1") { t.Fatalf("unexpected settlement response: %d %s",rr.Code,rr.Body.String()) }
+}
