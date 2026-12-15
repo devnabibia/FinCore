@@ -1,0 +1,11 @@
+[package]
+name = "fincore"
+version = "0.2.0"
+edition = "2021"
+description = "One ledger engine powering payments, banking, lending, reconciliation and financial intelligence"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+axum = "0.7"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync"] }
