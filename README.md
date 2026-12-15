@@ -37,7 +37,7 @@ For local-only development, `FINCORE_INSECURE=1` disables API-key authentication
 
 ## Persistence and deployment
 
-When `DATABASE_URL` is set, FinCore connects to PostgreSQL, creates the `fincore_events` table if needed, and replays events in sequence at startup. Each accepted event is inserted before the in-memory state is updated. A PostgreSQL session-level advisory lock prevents a second FinCore process from writing to the same ledger. Use a direct or session-pooled PostgreSQL connection; transaction-pooling connections are not suitable for this lock.
+When `DATABASE_URL` is set, FinCore connects to PostgreSQL, creates the `fincore_events` table if needed, enables row-level security, revokes public/anon/authenticated table access, and replays events in sequence at startup. The Go service uses a private database credential; the event table is not a client-facing Supabase Data API. Each accepted event is inserted before the in-memory state is updated. A PostgreSQL session-level advisory lock prevents a second FinCore process from writing to the same ledger. Use a direct or session-pooled PostgreSQL connection; transaction-pooling connections are not suitable for this lock.
 
 Without `DATABASE_URL`, FinCore uses the local JSONL journal at `FINCORE_JOURNAL` (default: `fincore.journal`). The journal is fsynced after each event and replayed at startup. This is intended for local development or a host with durable storage.
 
