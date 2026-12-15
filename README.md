@@ -106,7 +106,7 @@ Use the returned account ID in deposit, withdrawal and transfer requests. Create
 
 This release is a **single-process ledger service**. Run one instance per ledger database. The PostgreSQL advisory lock prevents concurrent service instances; it does not provide multi-node consensus or horizontal scaling. Loan repayment currently reduces principal only; full interest accrual and accounting are not yet implemented.
 
-The service does not yet include multi-tenant customer isolation, user login/RBAC, maker-checker approvals, KYC/AML, bank or M-Pesa connectivity, card processing, or regulatory certification. The event store and integration tests are a foundation, not proof of production banking readiness. Do not use it to hold customer funds until independent security, accounting, disaster-recovery and regulatory reviews are complete.
+The service does not yet include multi-tenant customer isolation, user login/RBAC, KYC/AML, bank or M-Pesa connectivity, card processing, or regulatory certification. Maker-checker approval, audit history, reversals, limits, settlement reports and signed webhooks are implemented as foundational controls, not substitutes for independent compliance and operational review. The event store and integration tests are a foundation, not proof of production banking readiness. Do not use it to hold customer funds until independent security, accounting, disaster-recovery and regulatory reviews are complete.
 
 The original Rust prototype is retained under `src/` and the Cargo files for reference. The active service and CI build are the Go module at the repository root.
 
