@@ -242,8 +242,11 @@ func calculateMonthlyInterest(principal, annualRateBPS int64) (int64, error) {
 }
 
 func allocateLoanRepayment(amount, principalOutstanding, interestOutstanding int64) (interestPaid, principalPaid int64, err error) {
-	if amount <= 0 || principalOutstanding < 0 || interestOutstanding < 0 || amount > principalOutstanding+interestOutstanding {
-		return 0, 0, errors.New("repayment must be positive and not exceed total outstanding loan balance")
+	if amount <= 0 || principalOutstanding < 0 || interestOutstanding < 0 {
+		return 0, 0, errors.New("repayment must be positive and outstanding balances must not be negative")
+	}
+	if amount > principalOutstanding && amount-principalOutstanding > interestOutstanding {
+		return 0, 0, errors.New("repayment must not exceed total outstanding loan balance")
 	}
 	interestPaid = amount
 	if interestPaid > interestOutstanding { interestPaid = interestOutstanding }
