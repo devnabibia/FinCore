@@ -15,3 +15,7 @@ services:
         value: "1"
       - key: FINCORE_API_KEYS
         sync: false
+      - key: FINCORE_MAX_TRANSACTION_MINOR
+        value: "0"
+      - key: FINCORE_MAX_DAILY_MINOR
+        value: "0"
