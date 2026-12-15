@@ -104,7 +104,7 @@ func(s *Server) handler()http.Handler{
 	m:=http.NewServeMux()
 	m.HandleFunc("/health",s.auth(s.health))
 	m.HandleFunc("/accounts",s.auth(s.accounts))
-	m.HandleFunc("/accounts/",s.auth(s.account))
+	m.HandleFunc("/accounts/",s.auth(s.account));m.HandleFunc("/transactions",s.auth(s.transactions))
 	m.HandleFunc("/deposit",s.auth(s.deposit));m.HandleFunc("/withdraw",s.auth(s.withdraw));m.HandleFunc("/transfer",s.auth(s.transfer))
 	m.HandleFunc("/fx/rates",s.auth(s.fxRates));m.HandleFunc("/fx/convert",s.auth(s.fxConvert))
 	m.HandleFunc("/loans/schedule",s.auth(s.loanSchedule));m.HandleFunc("/loans/disburse",s.auth(s.loanDisburse));m.HandleFunc("/loans/repay",s.auth(s.loanRepay))
@@ -112,12 +112,46 @@ func(s *Server) handler()http.Handler{
 	return securityHeaders(m)
 }
 func securityHeaders(next http.Handler)http.Handler{return http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){w.Header().Set("X-Content-Type-Options","nosniff");w.Header().Set("Cache-Control","no-store");w.Header().Set("Referrer-Policy","no-referrer");next.ServeHTTP(w,r)})}
+
+func pageBounds(r *http.Request,total int)(int,int,error){
+ limit:=50;offset:=0
+ if raw:=r.URL.Query().Get("limit");raw!=""{v,e:=strconv.Atoi(raw);if e!=nil||v<1||v>200{return 0,0,errors.New("limit must be between 1 and 200")};limit=v}
+ if raw:=r.URL.Query().Get("offset");raw!=""{v,e:=strconv.Atoi(raw);if e!=nil||v<0{return 0,0,errors.New("offset must be a non-negative integer")};offset=v}
+ start:=offset;if start>total{start=total};end:=start+limit;if end>total{end=total};return start,end,nil
+}
+func filterTransactions(all []Transaction,accountID,typ string)[]Transaction{
+ out:=make([]Transaction,0)
+ for _,t:=range all{
+  if typ!=""&&t.Type!=typ{continue}
+  if accountID!=""{found:=false;for _,e:=range t.Entries{if e.AccountID==accountID{found=true;break}};if !found{continue}}
+  out=append(out,t)
+ }
+ sort.Slice(out,func(i,j int)bool{return out[i].CreatedAt.After(out[j].CreatedAt)})
+ return out
+}
+func(s *Server) transactions(w http.ResponseWriter,r *http.Request){
+ if r.Method!="GET"{fail(w,405,"method not allowed");return}
+ s.store.mu.RLock();defer s.store.mu.RUnlock()
+ accountID:=r.URL.Query().Get("account_id");if accountID!=""{if _,ok:=s.store.accounts[accountID];!ok{fail(w,404,"account not found");return}}
+ rows:=filterTransactions(s.store.transactions,accountID,r.URL.Query().Get("type"))
+ start,end,err:=pageBounds(r,len(rows));if err!=nil{fail(w,400,err.Error());return}
+ jsonOut(w,200,map[string]any{"transactions":rows[start:end],"count":len(rows),"limit":end-start,"offset":start})
+}
+func(s *Server) accountTransactions(w http.ResponseWriter,r *http.Request,accountID string){
+ if r.Method!="GET"{fail(w,405,"method not allowed");return}
+ s.store.mu.RLock();defer s.store.mu.RUnlock()
+ if _,ok:=s.store.accounts[accountID];!ok{fail(w,404,"account not found");return}
+ rows:=filterTransactions(s.store.transactions,accountID,r.URL.Query().Get("type"))
+ start,end,err:=pageBounds(r,len(rows));if err!=nil{fail(w,400,err.Error());return}
+ jsonOut(w,200,map[string]any{"account_id":accountID,"transactions":rows[start:end],"count":len(rows),"limit":end-start,"offset":start})
+}
+
 func(s *Server) health(w http.ResponseWriter,r *http.Request){if r.Method!="GET"{fail(w,405,"method not allowed");return};jsonOut(w,200,map[string]any{"status":"ok","service":"fincore","time":time.Now().UTC()})}
 func(s *Server) accounts(w http.ResponseWriter,r *http.Request){switch r.Method{case "POST":
 	var in struct{Name string `json:"name"`;Currency string `json:"currency"`;Kind string `json:"kind"`};if err:=decode(r,&in);err!=nil{fail(w,400,"invalid JSON: "+err.Error());return};in.Name=strings.TrimSpace(in.Name);in.Currency=strings.ToUpper(in.Currency);if in.Name==""||!validCurrency(in.Currency){fail(w,400,"name and a valid three-letter currency are required");return};if in.Kind==""{in.Kind="liability"};if in.Kind!="asset"&&in.Kind!="liability"&&in.Kind!="revenue"&&in.Kind!="expense"&&in.Kind!="equity"{fail(w,400,"unsupported account kind");return};side:="debit";if in.Kind=="liability"||in.Kind=="equity"||in.Kind=="revenue"{side="credit"};a:=Account{ID:id("acct"),Name:in.Name,Currency:in.Currency,Kind:in.Kind,NormalSide:side,CreatedAt:time.Now().UTC()};s.store.mu.Lock();defer s.store.mu.Unlock();if err:=s.store.append(Event{Kind:"account",Account:&a});err!=nil{fail(w,500,"could not persist account");return};jsonOut(w,201,a)
 	case "GET":s.store.mu.RLock();defer s.store.mu.RUnlock();out:=make([]map[string]any,0,len(s.store.accounts));for _,a:=range s.store.accounts{out=append(out,map[string]any{"account":a,"balance_minor":s.store.balance(a.ID)})};sort.Slice(out,func(i,j int)bool{return out[i]["account"].(Account).CreatedAt.Before(out[j]["account"].(Account).CreatedAt)});jsonOut(w,200,map[string]any{"accounts":out})
 	default:fail(w,405,"method not allowed")}}
-func(s *Server) account(w http.ResponseWriter,r *http.Request){if r.Method!="GET"{fail(w,405,"method not allowed");return};id:=strings.TrimPrefix(r.URL.Path,"/accounts/");if strings.HasSuffix(id,"/anomalies"){s.anomalies(w,r,strings.TrimSuffix(id,"/anomalies"));return};if id==""||strings.Contains(id,"/"){fail(w,404,"account not found");return};s.store.mu.RLock();defer s.store.mu.RUnlock();a,ok:=s.store.accounts[id];if !ok{fail(w,404,"account not found");return};jsonOut(w,200,map[string]any{"account":a,"balance_minor":s.store.balance(id)})}
+func(s *Server) account(w http.ResponseWriter,r *http.Request){if r.Method!="GET"{fail(w,405,"method not allowed");return};id:=strings.TrimPrefix(r.URL.Path,"/accounts/");if strings.HasSuffix(id,"/anomalies"){s.anomalies(w,r,strings.TrimSuffix(id,"/anomalies"));return};if strings.HasSuffix(id,"/transactions"){s.accountTransactions(w,r,strings.TrimSuffix(id,"/transactions"));return};if id==""||strings.Contains(id,"/"){fail(w,404,"account not found");return};s.store.mu.RLock();defer s.store.mu.RUnlock();a,ok:=s.store.accounts[id];if !ok{fail(w,404,"account not found");return};jsonOut(w,200,map[string]any{"account":a,"balance_minor":s.store.balance(id)})}
 func(s *Server) getAccount(id string,currency string)(Account,error){a,ok:=s.store.accounts[id];if !ok{return Account{},errors.New("account not found")};if a.Currency!=currency{return Account{},errors.New("account currency mismatch")};return a,nil}
 func(s *Server) deposit(w http.ResponseWriter,r *http.Request){var in struct{AccountID string `json:"account_id"`;Amount int64 `json:"amount_minor"`;Description string `json:"description"`};if r.Method!="POST"{fail(w,405,"method not allowed");return};if e:=decode(r,&in);e!=nil{fail(w,400,"invalid JSON");return};s.store.mu.Lock();defer s.store.mu.Unlock();a,ok:=s.store.accounts[in.AccountID];if !ok{fail(w,404,"account not found");return};if a.Kind!="liability"{fail(w,422,"deposits require a wallet liability account");return};if in.Amount<=0{fail(w,400,"amount_minor must be positive");return};cash:="system:cash:"+a.Currency;entries:=[]Entry{{AccountID:cash,Currency:a.Currency,Debit:in.Amount},{AccountID:a.ID,Currency:a.Currency,Credit:in.Amount}};t,e:=s.store.post(r.Header.Get("Idempotency-Key"),"deposit",in.Description,a.Currency,in.Amount,entries);if e!=nil{fail(w,400,e.Error());return};jsonOut(w,201,t)}
 func(s *Server) withdraw(w http.ResponseWriter,r *http.Request){var in struct{AccountID string `json:"account_id"`;Amount int64 `json:"amount_minor"`;Description string `json:"description"`};if r.Method!="POST"{fail(w,405,"method not allowed");return};if e:=decode(r,&in);e!=nil{fail(w,400,"invalid JSON");return};s.store.mu.Lock();defer s.store.mu.Unlock();if old,ok:=s.store.idempotency[r.Header.Get("Idempotency-Key")];ok{jsonOut(w,200,old);return};a,ok:=s.store.accounts[in.AccountID];if !ok{fail(w,404,"account not found");return};if a.Kind!="liability"||s.store.balance(a.ID)<in.Amount{fail(w,422,"insufficient balance or account is not a wallet liability");return};cash:="system:cash:"+a.Currency;t,e:=s.store.post(r.Header.Get("Idempotency-Key"),"withdrawal",in.Description,a.Currency,in.Amount,[]Entry{{AccountID:a.ID,Currency:a.Currency,Debit:in.Amount},{AccountID:cash,Currency:a.Currency,Credit:in.Amount}});if e!=nil{fail(w,400,e.Error());return};jsonOut(w,201,t)}
