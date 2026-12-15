@@ -65,7 +65,8 @@ The machine-readable API contract is in [openapi.yaml](./openapi.yaml).
 | POST | `/fx/convert` | Convert between wallet currencies |
 | POST | `/loans/schedule` | Calculate an amortization schedule |
 | POST | `/loans/disburse` | Disburse a loan to a wallet |
-| POST | `/loans/repay` | Repay outstanding principal |
+| POST | `/loans/accrue-interest` | Accrue one sequential monthly interest period |
+| POST | `/loans/repay` | Repay interest first, then principal |
 | POST | `/recon` | Match statement lines to ledger transactions |\n| POST | `/transactions/{id}/reverse` | Create an immutable compensating reversal |\n| GET | `/admin/audit` | Read recent API write audit events |\n| GET | `/admin/limits` | Read configured global transaction limits |\n| GET, POST | `/settlements` | Create or list immutable statement-matching reports |\n| GET | `/settlements/{id}` | Read a settlement report |\n| GET, POST | `/webhooks` | List or register HTTPS webhook destinations |\n| POST | `/webhooks/{id}/deliver` | Deliver pending outbox events and retry failures |\n| GET, POST | `/approvals` | List or submit withdrawal/transfer approvals |\n| POST | `/approvals/{id}/approve` | Approve and execute using a different API key |
 | GET | `/trial` | Verify debit/credit totals per currency |
 | GET | `/admin/stats` | Runtime and ledger counts |
@@ -82,6 +83,7 @@ The machine-readable API contract is in [openapi.yaml](./openapi.yaml).
 These controls are initial platform safeguards. Configure limits before processing live value, monitor audit storage, and have financial operations reviewed before production use.
 
 - **Settlement reports:** `POST /settlements` compares statement lines (reference, amount and currency) with posted ledger transactions and stores an immutable report. Use `GET /settlements` to list reports and `GET /settlements/{id}` to inspect one.
+- **Loan accounting:** `POST /loans/accrue-interest` accrues monthly interest using annual basis points and integer minor-unit rounding. Periods must be accrued sequentially. Accrued interest is posted to a loan-interest receivable account and interest-income account. Repayments settle accrued interest before principal; reversals restore the exact principal and interest allocation.
 - **Multi-currency:** create a separate wallet account for each currency. FX rates and conversion postings are already supported; each ledger transaction remains single-currency and balanced.
 - **Fraud screening:** `GET /accounts/{id}/anomalies` uses median absolute deviation (MAD) to flag unusual amounts. Combine this with configured transaction and daily limits.
 - **Webhooks:** `POST /webhooks` registers an HTTPS endpoint and returns a signing secret once. Successful ledger transactions are placed in a durable outbox. Use `POST /webhooks/{id}/deliver` to dispatch pending events; delivery requests include an HMAC-SHA256 signature and stable event ID. Failed deliveries remain retryable. Destinations resolving to private or local IP addresses and redirects are blocked. Signing secrets are encrypted in the event store using AES-256-GCM; configure `FINCORE_WEBHOOK_ENCRYPTION_KEY` as a base64-encoded 32-byte key (generate with `openssl rand -base64 32`). When `FINCORE_WEBHOOK_ENCRYPTION_KEY` is configured, FinCore starts a background dispatcher that checks the durable outbox every 30 seconds; manual delivery remains available for immediate retries. Keep this key stable and back it up separately—losing it makes existing webhook secrets unreadable.
@@ -104,11 +106,11 @@ Use the returned account ID in deposit, withdrawal and transfer requests. Create
 
 ## Current scope and production readiness
 
-This release is a **single-process ledger service**. Run one instance per ledger database. The PostgreSQL advisory lock prevents concurrent service instances; it does not provide multi-node consensus or horizontal scaling. Loan repayment currently reduces principal only; full interest accrual and accounting are not yet implemented.
+This release is a **single-process Go ledger service**. Run one instance per ledger database. The PostgreSQL advisory lock prevents concurrent service instances; it does not provide multi-node consensus or horizontal scaling. Loan schedules, monthly interest accrual, interest-first repayment allocation and compensating reversals are implemented using integer minor-unit accounting.
 
-The service does not yet include multi-tenant customer isolation, user login/RBAC, KYC/AML, bank or M-Pesa connectivity, card processing, or regulatory certification. Maker-checker approval, audit history, reversals, limits, settlement reports and signed webhooks are implemented as foundational controls, not substitutes for independent compliance and operational review. The event store and integration tests are a foundation, not proof of production banking readiness. Do not use it to hold customer funds until independent security, accounting, disaster-recovery and regulatory reviews are complete.
+The service does not yet include multi-tenant customer isolation, end-user login/RBAC, KYC/AML, bank or M-Pesa connectivity, card processing, or regulatory certification. API-key authentication and maker-checker approvals are service-level controls, not end-user identity management. These features require product-specific security and compliance design before live financial use. Do not use it to hold customer funds until independent security, accounting, disaster-recovery and regulatory reviews are complete.
 
-The original Rust prototype is retained under `src/` and the Cargo files for reference. The active service and CI build are the Go module at the repository root.
+The repository is Go-only. The previous Rust prototype and Cargo project files have been removed; the root Go module is the sole implementation and CI build.
 
 ## License
 
