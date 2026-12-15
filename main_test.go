@@ -42,3 +42,17 @@ func TestOpenStoreRejectsCorruptJournal(t *testing.T){
  p:=filepath.Join(t.TempDir(),"broken.jsonl");if err:=os.WriteFile(p,[]byte("{bad json}\n"),0600);err!=nil{t.Fatal(err)}
  if _,err:=openStore(p);err==nil{t.Fatal("expected corrupt journal error")}
 }
+
+func TestFXRateAndLoanEventsRecoverAtomically(t *testing.T) {
+ path:=filepath.Join(t.TempDir(),"events.jsonl")
+ s,err:=openStore(path);if err!=nil{t.Fatal(err)}
+ if err=s.append(Event{Kind:"fx",FXBase:"KES",FXQuote:"USD",FXRate:12500000});err!=nil{t.Fatal(err)}
+ loan:=Loan{ID:"loan_1",AccountID:"wallet_1",Principal:10000,Outstanding:10000,Status:"active"}
+ tx:=Transaction{ID:"txn_1",Type:"loan_disbursement",Currency:"KES",Amount:10000,Entries:[]Entry{{AccountID:"system:loans:KES",Currency:"KES",Debit:10000},{AccountID:"wallet_1",Currency:"KES",Credit:10000}}}
+ if err=s.append(Event{Kind:"loan_disbursement",Tx:&tx,Loan:&loan,IdempotencyKey:"loan-key-123"});err!=nil{t.Fatal(err)}
+ s.file.Close()
+ recovered,err:=openStore(path);if err!=nil{t.Fatal(err)};defer recovered.file.Close()
+ if recovered.fx["KES:USD"]!=12500000{t.Fatal("FX rate was not recovered")}
+ if _,ok:=recovered.loans[loan.ID];!ok{t.Fatal("loan record was not recovered")}
+ if got:=recovered.idempotency["loan-key-123"].ID;got!=tx.ID{t.Fatalf("transaction id=%s want %s",got,tx.ID)}
+}
