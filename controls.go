@@ -166,9 +166,13 @@ func (s *Server) approvals(w http.ResponseWriter,r *http.Request) {
 		s.store.mu.RLock(); defer s.store.mu.RUnlock()
 		records:=s.controlRecordsLocked()
 		requests:=map[string]ControlRecord{}
-		for _,rec:=range records { if rec.Type=="approval_request" { requests[rec.ID]=rec } }
+		decisions:=map[string]ControlRecord{}
+		for _,rec:=range records {
+			if rec.Type=="approval_request" { requests[rec.ID]=rec }
+			if rec.Type=="approval_decision" { decisions[rec.ID]=rec }
+		}
 		out:=make([]ControlRecord,0,len(requests))
-		for _,rec:=range requests { out=append(out,rec) }
+		for id,rec:=range requests { if decision,ok:=decisions[id]; ok { rec.Status=decision.Status }; out=append(out,rec) }
 		jsonOut(w,200,map[string]any{"approvals":out,"count":len(out)})
 	case "POST":
 		if s.insecure { fail(w,403,"maker-checker approvals require authenticated API keys"); return }
@@ -207,6 +211,21 @@ func (s *Server) approvalAction(w http.ResponseWriter,r *http.Request) {
 	if decided { fail(w,409,"approval has already been decided"); return }
 	approver:=actorFingerprint(r,false)
 	if approver==request.Actor { fail(w,403,"a different API key must approve this operation"); return }
+	var payload map[string]json.RawMessage
+	if err:=json.Unmarshal(request.Payload,&payload); err!=nil { fail(w,400,"stored approval payload is invalid"); return }
+	var amount int64
+	if err:=json.Unmarshal(payload["amount_minor"],&amount); err!=nil || amount<=0 { fail(w,400,"stored approval amount is invalid"); return }
+	s.limitMu.Lock()
+	defer s.limitMu.Unlock()
+	if maxTx:=envLimit("FINCORE_MAX_TRANSACTION_MINOR"); maxTx>0 && amount>maxTx { fail(w,422,"transaction exceeds FINCORE_MAX_TRANSACTION_MINOR"); return }
+	if maxDay:=envLimit("FINCORE_MAX_DAILY_MINOR"); maxDay>0 {
+		s.store.mu.RLock()
+		var used int64
+		start:=time.Now().UTC().Truncate(24*time.Hour)
+		for _,tx:=range s.store.transactions { if !tx.CreatedAt.Before(start) { used+=tx.Amount } }
+		s.store.mu.RUnlock()
+		if used+amount>maxDay { fail(w,429,"daily ledger volume limit reached"); return }
+	}
 	target:="/"+request.Operation
 	req:=httptest.NewRequest("POST",target,bytes.NewReader(request.Payload))
 	req.Header.Set("Idempotency-Key","approval-"+approvalID)
