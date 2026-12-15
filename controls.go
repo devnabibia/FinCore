@@ -457,10 +457,12 @@ func (s *Server) webhookAction(w http.ResponseWriter,r *http.Request) {
 	delivered:=map[string]bool{}
 	for _,rec:=range records {
 		if rec.Type=="webhook_registration" && rec.ID==hookID { found=json.Unmarshal(rec.Payload,&cfg)==nil; registeredAt=rec.CreatedAt }
-		if rec.Type=="webhook_event" && !rec.CreatedAt.Before(registeredAt) { events=append(events,rec) }
 		if rec.Type=="webhook_delivery" && rec.Status=="delivered" && rec.Details!=nil && rec.Details["webhook_id"]==hookID {
 			if eventID,ok:=rec.Details["event_id"].(string); ok { delivered[eventID]=true }
 		}
+	}
+	for _,rec:=range records {
+		if rec.Type=="webhook_event" && !rec.CreatedAt.Before(registeredAt) { events=append(events,rec) }
 	}
 	if !found { fail(w,404,"webhook not found"); return }
 	u,err:=validateWebhookURL(cfg.URL); if err!=nil { fail(w,422,"webhook destination is no longer considered safe"); return }
